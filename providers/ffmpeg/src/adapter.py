@@ -153,6 +153,15 @@ def _audio_out(path, fmt="wav"):
                                                    "sample_rate": info["sample_rate"], "format": fmt}}
 
 
+def _common_sound(infos):
+    """Bring every clip to the fullest layout and rate among them. Left alone, FFmpeg follows the first
+    clip, so one mono voice note turns all the music after it mono and dull."""
+    heard = [info for info in infos if info["has_audio"]] or infos
+    layout = {0: "mono", 1: "mono", 6: "5.1", 8: "7.1"}.get(max(info["channels"] for info in heard), "stereo")
+    rate = max(info["sample_rate"] for info in heard)
+    return rate, f"aresample={rate},aformat=channel_layouts={layout}"
+
+
 def _video_out(path, fmt="mp4"):
     info = _probe(path)
     return {"path": path, "format": fmt, "props": {"width": info["width"], "height": info["height"],
@@ -898,9 +907,9 @@ def audio_edit_split(inp, s, out_dir):
         pattern = os.path.join(stage, f"part_%04d.{fmt}")
         args = ["-i", inp, "-vn", "-f", "segment", "-segment_time", f"{seg:.3f}", "-c:a", codec]
         if lossy:
-            args += ["-b:a", "192k"]
-        args.append(pattern)
-        _run(args)
+            _encode_lossy(args, codec, "192k", pattern)
+        else:
+            _run(args + [pattern])
         out = os.path.join(out_dir, "audio-parts.zip")
         files = _pack_zip(stage, out, {"segment_seconds": seg, "format": fmt})
     finally:
@@ -1011,6 +1020,7 @@ def video_timeline_concat(inp, s, out_dir):
     w = max(2, (info0["width"] or 320) // 2 * 2)
     h = max(2, (info0["height"] or 240) // 2 * 2)
     has_audio = any(info["has_audio"] for info in streams)
+    sound = _common_sound(streams)[1]
     args = []
     for c in clips:
         args += ["-i", c]
@@ -1020,9 +1030,10 @@ def video_timeline_concat(inp, s, out_dir):
         filters.append(f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]")
         v_labels.append(f"[v{idx}]")
         if info["has_audio"]:
-            v_labels.append(f"[{idx}:a]")
+            filters.append(f"[{idx}:a]{sound}[sound{idx}]")
+            v_labels.append(f"[sound{idx}]")
         elif has_audio:
-            filters.append(f"anullsrc=d={info['duration']}[silence{idx}]")
+            filters.append(f"anullsrc=d={info['duration']},{sound}[silence{idx}]")
             v_labels.append(f"[silence{idx}]")
     a_flag = int(has_audio)
     out_pads = "[vout][aout]" if has_audio else "[vout]"
@@ -1410,27 +1421,26 @@ def audio_edit_concat(inp, s, out_dir):
     args = []
     for c in clips:
         args += ["-i", c]
+    rate, sound = _common_sound([_probe(c) for c in clips])
+    filters = [f"[{idx}:a]{sound}[s{idx}]" for idx in range(len(clips))]
     if xfade > 0.0 and len(clips) >= 2:
-        rate = _probe(inp)["sample_rate"]
         samples = max(1, round(xfade * rate))
         last_sample = f"aresample={rate},atrim=start_sample={samples - 1}:end_sample={samples}"
         for path in dict.fromkeys(clips):
             if not subprocess.check_output([FFMPEG, "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0",
                                             "-af", last_sample, "-f", "u8", "-"], stderr=subprocess.PIPE):
                 raise ValueError("crossfade must not exceed the duration of any clip")
-        filters = []
-        cur = "[0:a]"
+        cur = "[s0]"
         for idx in range(1, len(clips)):
-            nxt = f"[{idx}:a]"
+            nxt = f"[s{idx}]"
             lbl = "[aout]" if idx == len(clips) - 1 else f"[m{idx}]"
             filters.append(f"{cur}{nxt}acrossfade=ns={samples}:c1=tri:c2=tri{lbl}")
             cur = lbl
-        fc = ";".join(filters)
     else:
-        labels = "".join(f"[{i}:a]" for i in range(len(clips)))
-        fc = f"{labels}concat=n={len(clips)}:v=0:a=1[aout]"
+        labels = "".join(f"[s{i}]" for i in range(len(clips)))
+        filters.append(f"{labels}concat=n={len(clips)}:v=0:a=1[aout]")
     out = os.path.join(out_dir, "concat.wav")
-    args += ["-filter_complex", fc, "-map", "[aout]", "-c:a", "pcm_s16le", out]
+    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", "pcm_s16le", out]
     _run(args)
     return {"audio": _audio_out(out, "wav")}
 
@@ -1446,10 +1456,11 @@ def audio_mix_tracks(inp, s, out_dir):
     args = []
     for t in tracks:
         args += ["-i", t]
-    filters = ["[0:a]anull[a0]"]
+    sound = _common_sound([_probe(t) for t in tracks])[1]
+    filters = [f"[0:a]{sound}[a0]"]
     labels = ["[a0]"]
     for idx in range(1, len(tracks)):
-        chain = [f"volume={vol:.3f}"]
+        chain = [sound, f"volume={vol:.3f}"]
         if delay_ms > 0:
             chain.append(f"adelay={delay_ms}:all=1")
         filters.append(f"[{idx}:a]{','.join(chain)}[a{idx}]")

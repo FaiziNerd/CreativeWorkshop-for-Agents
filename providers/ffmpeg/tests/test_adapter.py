@@ -223,6 +223,40 @@ class FFmpegAdapterTests(unittest.TestCase):
                                           "-pix_fmt", "gray", "-"])
         self.assertEqual(len(pixels), 160 * 120 * 30)
 
+    def test_a_mono_clip_does_not_turn_the_others_mono(self):
+        def sound(name, source, rate):
+            path = os.path.join(self.tmp, name)
+            subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"aevalsrc={source}:s={rate}:d=1", path],
+                           check=True, capture_output=True)
+            return path
+
+        def clip(name, audio):
+            path = os.path.join(self.tmp, name)
+            subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=s=160x120:r=15:d=1", "-i", audio, "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", path], check=True, capture_output=True)
+            return path
+
+        voice = sound("voice.wav", "0.2*sin(2*PI*300*t)", 22050)
+        music = sound("music.wav", "0.2*sin(2*PI*300*t)|0.2*sin(2*PI*15000*t)", 48000)
+        for cap, first, key, second in (
+                ("audio.mix.tracks@1", voice, "extra_audio", music),
+                ("audio.edit.concat@1", voice, "extra_audio", music),
+                ("video.timeline.concat@1", clip("voice.mp4", voice), "extra_videos", clip("music.mp4", music))):
+            for more in ({}, {"crossfade": 0.2}) if cap == "audio.edit.concat@1" else ({},):
+                res = self.run_with(cap, {cap.split(".")[0]: first}, {key: second, **more})
+                out = next(iter(res["result"]["outputs"].values()))["path"]
+                facts = subprocess.run([FFMPEG, "-i", out], capture_output=True, text=True).stderr
+                self.assertRegex(facts, r"48000 Hz, stereo")
+                right = subprocess.check_output([FFMPEG, "-v", "error", "-sseof", "-0.5", "-i", out, "-af",
+                                                 "pan=mono|c0=c1,highpass=f=12000:p=2", "-f", "u8", "-"])
+                self.assertGreater(max(right) - min(right), 20, cap)  # its bright right channel is still there
+
+    def test_split_low_rate_audio_to_ogg(self):
+        speech = os.path.join(self.tmp, "speech.wav")
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "sine=r=22050:d=2", speech], check=True, capture_output=True)
+        res = self.invoke("audio.edit.split@1", "audio", speech, {"format": "ogg"})
+        self.assertGreaterEqual(res["result"]["outputs"]["archive"]["props"]["count"], 2)
+
     def test_concat_preserves_sound_after_a_silent_clip(self):
         muted = self.invoke("video.audio.mute@1", "video", self.video)["result"]["outputs"]["video"]["path"]
         res = self.invoke("video.timeline.concat@1", "video", muted, {"extra_videos": self.video})
