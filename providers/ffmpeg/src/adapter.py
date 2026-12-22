@@ -356,8 +356,8 @@ def _encode_lossy(args, codec, bitrate, out):
     try:
         _run(args + ["-b:a", bitrate, out])
     except RuntimeError:
-        # libvorbis refuses bitrates that are too high for the sample rate and channel count: step down.
-        if codec != "libvorbis" or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
+        # These refuse bitrates that are too high for the sample rate or channel count: step down.
+        if codec not in ("libvorbis", "libopus") or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
             raise
         _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out)
 

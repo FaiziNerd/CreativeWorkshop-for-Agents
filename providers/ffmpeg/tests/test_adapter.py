@@ -570,6 +570,13 @@ class FFmpegAdapterTests(unittest.TestCase):
             self.assertEqual(props["sample_rate"], 16000)
             self.assertAlmostEqual(props["duration"], 2, delta=0.1)
 
+    def test_opus_from_mono_audio_at_a_high_bitrate(self):
+        mono = os.path.join(self.tmp, "mono.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-ac", "1", mono],
+                       check=True, capture_output=True)
+        res = self.invoke("audio.format.convert@1", "audio", mono, {"format": "opus", "bitrate": "320k"})
+        self.assertAlmostEqual(res["result"]["outputs"]["audio"]["props"]["duration"], 1, delta=0.1)
+
     def test_times_past_the_end_are_rejected(self):
         for cap, port, path, settings in (
                 ("audio.edit.trim@1", "audio", self.audio, {"start": 5, "end": 0}),
