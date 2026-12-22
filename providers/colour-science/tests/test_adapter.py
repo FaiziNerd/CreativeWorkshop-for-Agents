@@ -61,6 +61,16 @@ class ColourScienceTests(unittest.TestCase):
         with Image.open(out["path"]) as result:
             self.assertEqual(result.getpixel((4, 4)), (78, 78, 78))
 
+    def test_json_with_a_byte_order_mark_is_read(self):
+        spec = os.path.join(self.tmp, "marked.json")
+        with open(spec, "w", encoding="utf-8-sig") as f:
+            json.dump({"preset": "cool"}, f)
+        res = self.call({"method": "invoke", "params": {
+            "capability": "color.lut.create@1", "inputs": {"spec": {"path": spec, "format": "json"}},
+            "output_dir": self.tmp,
+        }})[0]
+        self.assertEqual(res["result"]["outputs"]["lut"]["props"]["preset"], "cool")
+
     def test_invalid_spec_cannot_silently_produce_a_lut(self):
         requests = []
         for i, sample in enumerate(("{", "[]", '{"preset":"wram"}', '{"size":66}', '{"strength":-1}')):

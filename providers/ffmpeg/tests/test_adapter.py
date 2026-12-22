@@ -577,6 +577,13 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("audio.format.convert@1", "audio", mono, {"format": "opus", "bitrate": "320k"})
         self.assertAlmostEqual(res["result"]["outputs"]["audio"]["props"]["duration"], 1, delta=0.1)
 
+    def test_tone_spec_with_a_byte_order_mark_is_read(self):
+        spec = os.path.join(self.tmp, "marked.json")
+        with open(spec, "w", encoding="utf-8-sig") as f:
+            json.dump({"duration": 0.5}, f)
+        audio = self.invoke("audio.synthesize.tone@1", "spec", spec)["result"]["outputs"]["audio"]
+        self.assertAlmostEqual(audio["props"]["duration"], 0.5, delta=0.05)
+
     def test_times_past_the_end_are_rejected(self):
         for cap, port, path, settings in (
                 ("audio.edit.trim@1", "audio", self.audio, {"start": 5, "end": 0}),

@@ -48,7 +48,7 @@ def _build_preset_lut(preset, size=17, strength=1.0):
 
 
 def lut_create(inp, s, out_dir):
-    with open(inp, encoding="utf-8") as f:
+    with open(inp, encoding="utf-8-sig") as f:
         overrides = json.load(f)
     if not isinstance(overrides, dict):
         raise ValueError("LUT spec must be a JSON object")
