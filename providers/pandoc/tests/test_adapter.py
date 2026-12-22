@@ -41,6 +41,18 @@ class PandocTests(unittest.TestCase):
         }})[0]["result"]["outputs"]["document"]
         self.assertGreater(os.path.getsize(docx["path"]), 1000)
 
+    def test_html_uses_the_title_of_the_document(self):
+        for front, title in (("---\ntitle: Annual report\n---\n\n", "Annual report"), ("", "Document")):
+            source = os.path.join(self.tmp, "report.md")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(front + "Hello\n")
+            html = self.call({"method": "invoke", "params": {
+                "capability": "document.convert.markup@1", "settings": {"format": "html"},
+                "inputs": {"document": {"path": source, "format": "md"}}, "output_dir": self.tmp,
+            }})[0]["result"]["outputs"]["document"]
+            with open(html["path"], encoding="utf-8") as f:
+                self.assertIn(f"<title>{title}</title>", f.read())
+
     def test_docx_pictures_are_embedded_in_html(self):
         picture = os.path.join(self.tmp, "dot.svg")
         with open(picture, "w", encoding="utf-8") as f:

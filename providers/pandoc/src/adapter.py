@@ -44,11 +44,14 @@ def convert_markup(inp, s, out_dir):
     if standalone or fmt in ("docx", "epub", "odt", "rtf"):
         args.append("--standalone")
     if fmt == "html":
-        args += ["--metadata", "pagetitle=Document"]
+        args.append("--verbose")  # says when the document has no title of its own
         # Pictures inside these files are lost unless they travel with the page.
         if standalone and inp.lower().endswith((".docx", ".odt", ".epub")):
             args.append("--embed-resources")
     proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode == 0 and "nonempty <title>" in proc.stderr:  # pandoc used the file name
+        proc = subprocess.run([*args, "--metadata", "pagetitle=Document"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise RuntimeError(f"pandoc failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
     return {"document": {"path": out, "format": fmt,
