@@ -87,19 +87,23 @@ def extract_pages(inp, s, out_dir):
     return _doc_out(out, out_dir)
 
 
+def _require_match(inp, pages, out_dir):
+    """Some commands exit 0 when no page matches; trim writes an empty file for the same selection."""
+    probe = os.path.join(out_dir, "selection.pdf")
+    _run(["trim", "--pages", pages, "--", inp, probe], out_dir)
+    matched = os.path.getsize(probe)
+    os.remove(probe)
+    if not matched:
+        raise ValueError(f"page selection {pages!r} matches no page in this PDF")
+
+
 def rotate(inp, s, out_dir):
     deg = str(int(s.get("degrees", 90)))
     pages = (s.get("pages") or "").strip()
     out = os.path.join(out_dir, "document.pdf")
     args = ["rotate"]
     if pages:
-        # rotate exits 0 when no page matches; trim writes an empty file for the same selection
-        probe = os.path.join(out_dir, "selection.pdf")
-        _run(["trim", "--pages", pages, "--", inp, probe], out_dir)
-        matched = os.path.getsize(probe)
-        os.remove(probe)
-        if not matched:
-            raise ValueError(f"page selection {pages!r} matches no page in this PDF")
+        _require_match(inp, pages, out_dir)
         args += ["--pages", pages]
     args += ["--", inp, deg, out]
     _run(args, out_dir)
@@ -207,6 +211,8 @@ def pdf_split(inp, s, out_dir):
 
 def extract_images(inp, s, out_dir):
     pages = str(s.get("pages") or "").strip()
+    if pages:
+        _require_match(inp, pages, out_dir)
     stage = tempfile.mkdtemp(dir=out_dir)
     try:
         args = ["extract", "--mode", "image"]

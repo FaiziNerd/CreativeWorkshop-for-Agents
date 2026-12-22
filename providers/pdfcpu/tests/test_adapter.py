@@ -100,6 +100,11 @@ class PdfcpuTests(unittest.TestCase):
         self.assertEqual(out["props"]["pages"], 2)
         self.assertEqual(os.listdir(os.path.dirname(out["path"])).count("selection.pdf"), 0)
 
+    def test_extract_images_outside_document_fails(self):
+        res = self.invoke("document.extract.images@1", settings={"pages": "9"})
+        self.assertIn("matches no page", res["error"]["message"])
+        self.assertIn("result", self.invoke("document.extract.images@1", settings={"pages": "1"}))
+
     def test_read_form_does_not_hide_pdf_errors(self):
         malformed = os.path.join(self.tmp, "broken.pdf")
         with open(malformed, "wb") as f:
