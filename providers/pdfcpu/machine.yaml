@@ -51,7 +51,6 @@ bindings:
   - document.pdf.rotate@1
   - document.pdf.split@1
   - document.pdf.encrypt@1
-  - document.pdf.decrypt@1
   - document.pdf.page-numbers@1
   - document.pdf.watermark@1
   - document.pdf.read-form@1

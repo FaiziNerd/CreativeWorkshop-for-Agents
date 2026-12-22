@@ -67,6 +67,14 @@ def _require_font_chars(text):
                          "Use Latin letters, digits and common punctuation")
 
 
+def _refuse_hidden_lock(path):
+    # pdfcpu only sees a lock stored as its own object. With the lock written straight into the trailer
+    # it takes scrambled pages for plain ones and returns blank pages.
+    with open(path, "rb") as f:
+        if re.search(rb"/Encrypt\s*<<", f.read()):
+            raise ValueError("this PDF is password-protected; run document.pdf.decrypt on it first")
+
+
 def delete_pages(inp, s, out_dir):
     pages = str(s.get("pages", "2")).strip()
     out = os.path.join(out_dir, "document.pdf")
@@ -112,24 +120,6 @@ def encrypt(inp, s, out_dir):
     out = os.path.join(out_dir, "document.pdf")
     _run(["encrypt", "--mode", "aes", "--key", "256", "--upw", upw, "--opw", opw, "--", inp, out], out_dir)
     return _doc_out(out, out_dir, {"encrypted": True})
-
-
-def decrypt(inp, s, out_dir):
-    pw = str(s.get("password", "secret"))
-    out = os.path.join(out_dir, "document.pdf")
-    env = _isolated_env(out_dir)
-    proc = subprocess.run([_bin(), "-c", "disable", "decrypt", "--upw", pw, "--", inp, out],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-    if proc.returncode != 0:
-        msg = (proc.stderr or proc.stdout).lower()
-        if "not encrypted" in msg:
-            shutil.copyfile(inp, out)
-            return _doc_out(out, out_dir, {"was_encrypted": False})
-        proc2 = subprocess.run([_bin(), "-c", "disable", "decrypt", "--opw", pw, "--", inp, out],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-        if proc2.returncode != 0:
-            raise RuntimeError(f"pdfcpu decrypt failed: {(proc2.stderr or proc2.stdout).strip()[-300:]}")
-    return _doc_out(out, out_dir, {"was_encrypted": True})
 
 
 def page_numbers(inp, s, out_dir):
@@ -229,6 +219,7 @@ def pdf_merge(inp, s, out_dir):
     for src in sources:
         if not os.path.isfile(src):
             raise FileNotFoundError(f"PDF not found: {src}")
+        _refuse_hidden_lock(src)
     out = os.path.join(out_dir, "merged.pdf")
     args = ["merge"]
     if not bool(s.get("bookmarks", True)):
@@ -248,7 +239,6 @@ HANDLERS = {
     "document.pdf.rotate": rotate,
     "document.pdf.split": pdf_split,
     "document.pdf.encrypt": encrypt,
-    "document.pdf.decrypt": decrypt,
     "document.pdf.page-numbers": page_numbers,
     "document.pdf.watermark": watermark,
     "document.pdf.read-form": read_form,
@@ -259,6 +249,7 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
+    _refuse_hidden_lock(params["inputs"]["document"]["path"])
     return {"outputs": HANDLERS[cap](params["inputs"]["document"]["path"],
                                      params.get("settings") or {}, params["output_dir"])}
 
