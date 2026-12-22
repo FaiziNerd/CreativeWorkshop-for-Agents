@@ -175,8 +175,10 @@ class CLI:
         output = options.get("output")
         if output and self.registry.type_for_file(output) and not os.path.isdir(output):
             made = self.pipeline.plan(target, files, options.get("settings"), _constraints(options))["outputs"]
-            if len(made) > 1:
-                raise _error("output.needs-folder", f"{target} makes {len(made)} files: {', '.join(made)}",
+            count = len(made) * len(files)
+            if count > 1:
+                names = list(made) if len(made) > 1 else [os.path.basename(path) for path in files]
+                raise _error("output.needs-folder", f"{target} makes {count} files: {', '.join(names)}",
                              f"give a folder: -o {os.path.splitext(output)[0]}/")
         results = self.pipeline.run(target, files, options.get("settings"), on_step, _constraints(options))
         try:
