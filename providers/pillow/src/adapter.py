@@ -238,9 +238,9 @@ def pad(image, s):
                 ratio = aw / ah
             else:
                 ratio = float(aspect_str)
-            if ratio <= 0:
+            if not math.isfinite(ratio) or ratio <= 0:
                 raise ValueError
-        except ValueError:
+        except (ValueError, ZeroDivisionError, OverflowError):
             raise ValueError(f"invalid aspect ratio {aspect_str!r}; use e.g. 1:1 or 16:9") from None
         if w / h > ratio:
             target_w, target_h = w, max(h, round(w / ratio))

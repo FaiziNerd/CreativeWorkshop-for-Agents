@@ -371,6 +371,14 @@ class Adapter(unittest.TestCase):
         })
         self.assertIn("result", wm)
 
+    def test_pad_rejects_invalid_aspect_ratios_cleanly(self):
+        for aspect in ("1:0", "nan", "inf", "inf:1"):
+            with self.subTest(aspect=aspect):
+                response = self.invoke("image.geometry.pad@1", {"aspect": aspect})
+                self.assertEqual(response["error"]["data"]["code"], "provider.failed")
+                self.assertIn("invalid aspect ratio", response["error"]["message"])
+                self.assertIn("use e.g. 1:1 or 16:9", response["error"]["message"])
+
     def test_palette_ignores_transparent_pixels(self):
         image = Image.new("RGBA", (40, 20), (0, 0, 0, 0))
         image.paste((220, 30, 30, 255), (0, 0, 10, 10))
