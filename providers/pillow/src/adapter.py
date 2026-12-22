@@ -279,12 +279,19 @@ def posterize(image, s):
     return _on_color(image, lambda im: ImageOps.posterize(im, s["bits"]))
 
 
+def _visible(image):
+    """A mask of the pixels that can be seen, or None when all of them can."""
+    if not _has_alpha(image):
+        return None
+    return image.convert("RGBA").getchannel("A").point(lambda a: 255 if a else 0)
+
+
 def auto_enhance(image, s):
     mode = s.get("mode", "autocontrast")
     cutoff = float(s.get("cutoff", 1))
     if mode == "equalize":
-        return _on_color(image, ImageOps.equalize)
-    return _on_color(image, lambda im: ImageOps.autocontrast(im, cutoff=cutoff))
+        return _on_color(image, lambda im: ImageOps.equalize(im, mask=_visible(image)))
+    return _on_color(image, lambda im: ImageOps.autocontrast(im, cutoff=cutoff, mask=_visible(image)))
 
 
 def brightness_contrast(image, s):
@@ -367,8 +374,8 @@ def levels(image, s):
     return _on_rgb(image, lambda rgb: _apply_channel_lut(rgb, lut, channel))
 
 
-def _otsu_threshold(gray_image):
-    hist = gray_image.histogram()[:256]
+def _otsu_threshold(gray_image, mask=None):
+    hist = gray_image.histogram(mask)[:256]
     total = sum(hist)
     if total == 0:
         return 128
@@ -394,7 +401,7 @@ def threshold(image, s):
     gray = image.convert("L")
     # Otsu returns the top of the darker class, so auto needs one past it;
     # otherwise that whole class lands on the white side.
-    cutoff = _otsu_threshold(gray) + 1 if s.get("auto") else int(s.get("level", 128))
+    cutoff = _otsu_threshold(gray, _visible(image)) + 1 if s.get("auto") else int(s.get("level", 128))
     binary = gray.point(lambda v: 255 if v >= cutoff else 0)
     if _has_alpha(image):
         out = binary.convert("LA")

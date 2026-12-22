@@ -464,6 +464,32 @@ class Adapter(unittest.TestCase):
         alpha_out = self.invoke("image.compress.web-budget@1", {"max_size_kb": 150, "strict_lossless": False})
         self.assertTrue(alpha_out["result"]["outputs"]["image"]["props"]["has_alpha"])
 
+    def test_automatic_tone_ignores_transparent_pixels(self):
+        opaque = Image.new("RGB", (40, 40), (100, 100, 100))
+        opaque.paste((150, 150, 150), (20, 0, 40, 40))
+        logo = Image.new("RGBA", (80, 80), (0, 0, 0, 0))
+        logo.paste(opaque, (20, 20))
+        opaque, logo = self.png("opaque.png", opaque), self.png("logo.png", logo)
+        for capability, settings in (
+            ("image.adjust.auto-enhance@1", {"mode": "autocontrast"}),
+            ("image.adjust.auto-enhance@1", {"mode": "equalize"}),
+            ("image.adjust.threshold@1", {"auto": True}),
+        ):
+            with self.subTest(capability=capability, settings=settings):
+                want = self.invoke(capability, settings, opaque)["result"]["outputs"]["image"]
+                want = _open_copy(want["path"]).convert("RGB")
+                got = self.invoke(capability, settings, logo)["result"]["outputs"]["image"]
+                got = _open_copy(got["path"]).convert("RGB")
+                for x in (10, 30):
+                    self.assertEqual(got.getpixel((x + 20, 40)), want.getpixel((x, 20)))
+
+    def test_automatic_tone_accepts_a_fully_transparent_image(self):
+        path = self.png("empty.png", Image.new("RGBA", (8, 8), (0, 0, 0, 0)))
+        for capability, settings in (("image.adjust.auto-enhance@1", {"mode": "autocontrast"}),
+                                     ("image.adjust.auto-enhance@1", {"mode": "equalize"}),
+                                     ("image.adjust.threshold@1", {"auto": True})):
+            self.assertIn("result", self.invoke(capability, settings, path))
+
     def test_16_bit_grays_are_scaled_not_clipped_to_white(self):
         path = self.png("deep.png", Image.new("I;16", (8, 8), 20000))  # 78 in 8-bit
         for capability, settings in (("image.format.convert@1", {"format": "jpeg", "quality": 90}),
