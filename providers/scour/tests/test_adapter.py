@@ -72,6 +72,18 @@ class TestScourAdapter(unittest.TestCase):
                 })
                 self.assertEqual(result["outputs"]["vector"]["props"]["viewBox"], expected)
 
+    def test_crop_keeps_embedded_pictures(self):
+        with open(self.svg, "w", encoding="utf-8") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="10" height="10"/>'
+                    '<image x="30" y="30" width="50" height="50" href="photo.png"/></svg>')
+        result = adapter.invoke({
+            "capability": "vector.svg.crop-to-content@1",
+            "inputs": {"vector": {"path": self.svg, "format": "svg"}},
+            "settings": {},
+            "output_dir": self.tmp.name,
+        })
+        self.assertEqual(result["outputs"]["vector"]["props"]["viewBox"], "10 10 70 70")
+
     def test_crop_stops_at_runaway_use(self):
         levels = "".join(f'<g id="l{i}"><use href="#l{i - 1}"/><use href="#l{i - 1}"/></g>' for i in range(1, 40))
         with open(self.svg, "w", encoding="utf-8") as f:

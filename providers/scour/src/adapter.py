@@ -301,7 +301,7 @@ def _crop_svg(svg_text, padding):
     for elem, (a, b, c, d, e, f) in _walk(root):
         tag = elem.tag.split("}")[-1].lower()
         pts = []
-        if tag == "rect":
+        if tag in ("rect", "image"):
             x, y = _f(elem.attrib.get("x")), _f(elem.attrib.get("y"))
             w, h = _f(elem.attrib.get("width")), _f(elem.attrib.get("height"))
             if w > 0 and h > 0:
