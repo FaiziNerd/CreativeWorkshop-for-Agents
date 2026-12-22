@@ -65,6 +65,31 @@ class Adapter(unittest.TestCase):
             for got, want in zip(tile.getpixel(pixel), expected):
                 self.assertLessEqual(abs(got - want), 6, (pixel, tile.getpixel(pixel)))
 
+    def test_colour_profile_survives_edits_and_conversions(self):
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        for mode in ("RGB", "RGBA"):
+            path = os.path.join(self.dir, f"wide-{mode}.png")
+            Image.new(mode, (40, 40), "red").save(path, icc_profile=profile)
+            for capability, settings in (
+                ("image.geometry.pad", {}),
+                ("image.composite.border", {}),
+                ("image.composite.grid", {}),
+                ("image.adjust.brightness-contrast", {"brightness": 1.1}),
+                ("image.format.convert", {"format": "jpeg", "quality": 90}),
+                ("image.format.convert", {"format": "webp", "quality": 90}),
+            ):
+                with self.subTest(mode=mode, capability=capability, settings=settings):
+                    out = self.invoke(f"{capability}@1", settings, path)["result"]["outputs"]["image"]
+                    self.assertEqual(_open_copy(out["path"]).info.get("icc_profile"), profile)
+
+    def test_grid_of_images_with_different_profiles_has_none(self):
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        path = os.path.join(self.dir, "wide.png")
+        Image.new("RGB", (40, 40), "red").save(path, icc_profile=profile)
+        other = self.png("plain.png", Image.new("RGB", (40, 40), "blue"))
+        out = self.invoke("image.composite.grid@1", {"extra_images": other}, path)["result"]["outputs"]["image"]
+        self.assertNotIn("icc_profile", _open_copy(out["path"]).info)
+
     def test_png_slice_tiles_keep_transparency(self):
         path = self.png("clear.png", Image.new("RGBA", (8, 8), (255, 0, 0, 0)))
         result = self.invoke("image.geometry.slice", {"columns": 1, "rows": 1, "format": "png"}, path)["result"]["outputs"]["archive"]

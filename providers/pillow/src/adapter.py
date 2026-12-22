@@ -90,11 +90,25 @@ def _for_jpeg(image):
     return image
 
 
+def _rgb_profile(image):
+    """The embedded RGB colour profile, unless the pixels are no longer the RGB it describes."""
+    profile = image.info.get("icc_profile")
+    return profile if profile and profile[16:20] == b"RGB " and image.mode in ("P", "RGB", "RGBA") else None
+
+
+def _profile_options(image, fmt):
+    """Pillow embeds the profile in PNG and TIFF by itself, but only on request in JPEG and WebP."""
+    profile = _rgb_profile(image) if fmt in ("jpeg", "webp") else None
+    return {"icc_profile": profile} if profile else {}
+
+
 def _save(image, output_dir, fmt="png", quality=90, name="image"):
     path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
+    options = _profile_options(image, fmt)
     if fmt == "jpeg":
         image = _for_jpeg(image)
-    options = {"quality": quality} if fmt in ("jpeg", "webp") else {}
+    if fmt in ("jpeg", "webp"):
+        options["quality"] = quality
     image.save(path, fmt.upper(), **options)
     return {"path": path, "format": fmt, "props": _props(image, fmt)}
 
@@ -702,6 +716,9 @@ def composite_grid(image, s):
     canvas_h = rows * tile_h + max(0, rows - 1) * gap
     use_alpha = bg[3] < 255 or any(_has_alpha(im) for im in sources)
     canvas = Image.new("RGBA" if use_alpha else "RGB", (canvas_w, canvas_h), bg if use_alpha else bg[:3])
+    profiles = {_rgb_profile(im) for im in sources}
+    if len(profiles) == 1 and None not in profiles:
+        canvas.info["icc_profile"] = profiles.pop()
     total = cols * rows
     for idx in range(total):
         src = sources[idx % len(sources)]
@@ -734,9 +751,10 @@ def geometry_slice(image, s, output_dir):
                 x1 = round((c_i + 1) * w / cols)
                 tile = image.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
                 buf = io.BytesIO()
+                options = _profile_options(tile, fmt)
                 if fmt == "jpeg":
                     tile = _for_jpeg(tile)
-                tile.save(buf, fmt.upper())
+                tile.save(buf, fmt.upper(), **options)
                 name = f"tile_r{r_i + 1}_c{c_i + 1}.{ext}"
                 info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
                 zf.writestr(info, buf.getvalue())
@@ -1209,6 +1227,9 @@ def invoke(params):
 
     if capability in IMAGE_TO_IMAGE:
         result = IMAGE_TO_IMAGE[capability](image, settings)
+        # A new canvas starts without the profile. A grid mixes images, so it decides for itself.
+        if _rgb_profile(image) and result.mode in ("RGB", "RGBA") and capability != "image.composite.grid":
+            result.info.setdefault("icc_profile", _rgb_profile(image))
         fmt = "tiff" if result.mode == "LAB" else "png"
         return {"outputs": {"image": _save(result, output_dir, fmt)}}
 
