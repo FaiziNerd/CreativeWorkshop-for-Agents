@@ -291,7 +291,10 @@ class MCP:
     def _write(self, ref, source, target, out_dir):
         stem = os.path.splitext(os.path.basename(source))[0]
         target = os.path.basename(target)
-        name = os.path.splitext(target)[0] if target.endswith((".yaml", ".yml")) else target.rsplit(".", 1)[-1]
+        if target.endswith((".yaml", ".yml")):
+            name = os.path.splitext(target)[0]
+        else:
+            name = target.rsplit(".", 1)[-1].split("@", 1)[0]
         ext = "jpg" if ref["format"] == "jpeg" else ref["format"]
         os.makedirs(out_dir, exist_ok=True)
         dest, n = os.path.join(out_dir, f"{stem}.{name}.{ext}"), 1

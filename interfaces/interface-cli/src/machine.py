@@ -256,7 +256,10 @@ class CLI:
         if output:
             os.makedirs(folder, exist_ok=True)
         target = os.path.basename(target)
-        name = os.path.splitext(target)[0] if target.endswith((".yaml", ".yml")) else target.rsplit(".", 1)[-1]
+        if target.endswith((".yaml", ".yml")):
+            name = os.path.splitext(target)[0]
+        else:
+            name = target.rsplit(".", 1)[-1].split("@", 1)[0]
         ext = "jpg" if ref["format"] == "jpeg" else ref["format"]
         dest, n = os.path.join(folder, f"{stem}.{name}.{ext}"), 1
         while True:
