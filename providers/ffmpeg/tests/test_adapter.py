@@ -132,6 +132,19 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertEqual(len(res["bindings"]), 61)
         self.assertIn("video.analyze.detect-scenes@1", res["bindings"])
 
+    def test_frames_in_different_formats_all_reach_the_video(self):
+        archive = os.path.join(self.tmp, "mixed.zip")
+        with zipfile.ZipFile(archive, "w") as zf:
+            for n, (color, ext) in enumerate((("black", "png"), ("white", "jpg"), ("black", "jpeg"), ("white", "png")), 1):
+                frame = os.path.join(self.tmp, f"mixed-{n}.{ext}")
+                subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=64x64", "-frames:v", "1",
+                                frame], check=True, capture_output=True)
+                zf.write(frame, f"{n}.{ext}")
+        video = self.invoke("video.frames.assemble@1", "frames", archive, {"fps": 4})["result"]["outputs"]["video"]
+        pixels = subprocess.run([FFMPEG, "-v", "error", "-i", video["path"], "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                check=True, capture_output=True).stdout
+        self.assertEqual([pixels[at] > 128 for at in range(0, len(pixels), 64 * 64)], [False, True, False, True])
+
     def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
         clip = os.path.join(self.tmp, "changing resolution.mp4")
         for width, background, flash in ((64, "black", "white"), (128, "black", "white"), (96, "white", "black")):

@@ -1386,11 +1386,16 @@ def video_frames_assemble(zip_path, s, out_dir):
                            key=_natural_name_key)
             if not names:
                 raise ValueError("ZIP archive contains no image frames")
-            ext = os.path.splitext(names[0])[1].lower()
-            for idx, name in enumerate(names, start=1):
+            exts = [os.path.splitext(n)[1].lower().replace(".jpeg", ".jpg") for n in names]
+            # FFmpeg reads a numbered sequence in one format only and skips the rest
+            ext = exts[0] if len(set(exts)) == 1 else ".png"
+            for idx, (name, own) in enumerate(zip(names, exts), start=1):
                 dst = os.path.join(stage, f"frame_{idx:06d}{ext}")
-                with open(dst, "wb") as f:
+                src = dst if own == ext else os.path.join(stage, f"source{own}")
+                with open(src, "wb") as f:
                     f.write(zf.read(name))
+                if src != dst:
+                    _run(["-i", src, "-frames:v", "1", dst])
         pattern = os.path.join(stage, f"frame_%06d{ext}")
         out = os.path.join(out_dir, "assembled.mp4")
         _run(["-framerate", f"{fps:.3f}", "-i", pattern,
