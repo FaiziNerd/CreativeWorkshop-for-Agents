@@ -74,7 +74,14 @@ Every legendary graphics and media engine on Earth already exists in open source
 
 ## Just Ask. Watch It Execute.
 
-<p align="center"><img src="docs/assets/post-kit.png" alt="One clip and one recording turned into a captioned vertical reel, a captioned square cut and a podcast waveform video" width="100%" /><br/><sub>One clip in: captioned reel, square cut, podcast video. Each word lights up as it is said.</sub></p>
+<p align="center">
+  <picture>
+    <source media="(max-width: 680px)" srcset="docs/assets/post-kit-mobile.webp">
+    <img src="docs/assets/post-kit.webp" alt="A photographer in a vertical reel, a surfer in a square cut and a podcast waveform, each with a highlighted caption." width="100%">
+  </picture>
+  <br>
+  <sub>Make captioned clips from <a href="recipes/video/social/post-kit.yaml">video</a> or <a href="recipes/audio/social/post-kit.yaml">podcast audio</a>.</sub>
+</p>
 
 | What you tell Claude (or any AI) | What CreativeWorkshop executes locally in seconds |
 | :--- | :--- |
