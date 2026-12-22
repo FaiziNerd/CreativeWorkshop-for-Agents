@@ -40,7 +40,9 @@ def convert_markup(inp, s, out_dir):
     standalone = bool(s.get("standalone", True))
     to_fmt = TO_FORMAT[fmt]
     out = os.path.join(out_dir, f"document.{fmt}")
-    args = [_bin(), inp, "-t", to_fmt, "-o", out]
+    # RST, LaTeX and Org can include other files, and pictures can point anywhere on this computer or the web.
+    # A document must only ever see itself.
+    args = [_bin(), "--sandbox", inp, "-t", to_fmt, "-o", out]
     if standalone or fmt in ("docx", "epub", "odt", "rtf"):
         args.append("--standalone")
     if fmt == "html":
