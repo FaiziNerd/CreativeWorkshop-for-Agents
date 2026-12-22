@@ -490,7 +490,12 @@ class FFmpegAdapterTests(unittest.TestCase):
 
     def test_audio_analysis_and_processing(self):
         loud = self.invoke("audio.analyze.loudness@1", "audio", self.audio)
-        self.assertIn("integrated_lufs", loud["result"]["outputs"]["loudness"]["props"])
+        self.assertIsInstance(loud["result"]["outputs"]["loudness"]["props"]["integrated_lufs"], float)
+        quiet = os.path.join(self.tmp, "quiet.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", quiet],
+                       check=True, capture_output=True)
+        quiet = self.invoke("audio.analyze.loudness@1", "audio", quiet)["result"]["outputs"]["loudness"]["props"]
+        self.assertIsNone(quiet["integrated_lufs"])
 
         sil = self.invoke("audio.analyze.silence@1", "audio", self.audio, {"threshold_db": -40, "min_duration": 0.25})
         with open(sil["result"]["outputs"]["silences"]["path"], encoding="utf-8") as f:

@@ -5,6 +5,7 @@ Knows only FFmpeg and the protocol; knows nothing about the rest of CreativeWork
 """
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -176,15 +177,21 @@ def _video_encode_args(fmt="mp4", crf=23, preset="fast"):
 
 # ---------------------------------------------------------------- audio handlers
 
+def _measured(value):
+    """FFmpeg reports levels as text, and silence as -inf, which JSON cannot hold."""
+    number = float(value) if value is not None else math.inf
+    return number if math.isfinite(number) else None
+
+
 def audio_analyze_loudness(inp, s, out_dir):
     stderr = _run(["-i", inp, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
     match = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr, re.DOTALL)
     parsed = json.loads(match.group(0)) if match else {}
     data = {
-        "integrated_lufs": parsed.get("input_i"),
-        "true_peak_dbtp": parsed.get("input_tp"),
-        "loudness_range_lu": parsed.get("input_lra"),
-        "threshold_lufs": parsed.get("input_thresh"),
+        "integrated_lufs": _measured(parsed.get("input_i")),
+        "true_peak_dbtp": _measured(parsed.get("input_tp")),
+        "loudness_range_lu": _measured(parsed.get("input_lra")),
+        "threshold_lufs": _measured(parsed.get("input_thresh")),
         "duration": round(_probe(inp)["duration"], 3),
     }
     path = os.path.join(out_dir, "loudness.json")
