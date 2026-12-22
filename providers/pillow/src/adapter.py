@@ -917,9 +917,13 @@ def animated_assemble(zip_path, s, output_dir):
     if fmt == "webp":
         norm[0].save(out, format="WEBP", save_all=True, append_images=norm[1:], duration=dur_ms, loop=loop)
     else:
-        pal_frames = [f.convert("P", palette=Image.Palette.ADAPTIVE) for f in norm]
-        pal_frames[0].save(out, format="GIF", save_all=True, append_images=pal_frames[1:],
-                           duration=dur_ms, loop=loop, optimize=True)
+        options = {}
+        if any(f.getchannel("A").getextrema()[0] < 255 for f in norm):
+            options["disposal"] = 2  # clear each frame, or the last one shows through the next
+        else:
+            norm = [f.convert("P", palette=Image.Palette.ADAPTIVE) for f in norm]
+        norm[0].save(out, format="GIF", save_all=True, append_images=norm[1:],
+                     duration=dur_ms, loop=loop, optimize=True, **options)
     return {"path": out, "format": fmt,
             "props": {"width": w, "height": h, "frames": len(norm), "fps": fps, "format": fmt}}
 

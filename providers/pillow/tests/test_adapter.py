@@ -403,6 +403,26 @@ class Adapter(unittest.TestCase):
         self.assertGreater(im.width, 32)
         self.assertGreater(im.height, 32)
 
+    def test_gif_from_transparent_frames_stays_transparent(self):
+        frames = os.path.join(self.dir, "frames.zip")
+        with zipfile.ZipFile(frames, "w") as zf:
+            for n in range(3):
+                image = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+                image.paste((255, 0, 0, 255), (n * 20, 20, n * 20 + 15, 40))
+                buf = io.BytesIO()
+                image.save(buf, "PNG")
+                zf.writestr(f"frame_{n}.png", buf.getvalue())
+        out = self.call({"method": "invoke", "params": {
+            "capability": "image.animated.assemble@1", "settings": {"format": "gif", "fps": 10},
+            "inputs": {"frames": {"path": frames, "format": "zip"}}, "output_dir": self.dir}})[0]
+        with Image.open(out["result"]["outputs"]["image"]["path"]) as gif:
+            self.assertEqual(gif.n_frames, 3)
+            for n in range(3):
+                gif.seek(n)
+                alpha = gif.convert("RGBA").getchannel("A")
+                shown = [alpha.getpixel((x * 20 + 5, 30)) for x in range(3)]
+                self.assertEqual(shown, [255 if x == n else 0 for x in range(3)], n)
+
     def test_compress_web_budget_preserves_png_transparent_colors(self):
         settings = {"max_size_kb": 150, "strict_lossless": True}
         srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
