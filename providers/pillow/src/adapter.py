@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import zipfile
 
@@ -891,11 +892,17 @@ def composite_mask(image, s):
     return rgba
 
 
+def _natural_name_key(name):
+    parts = re.split(r"([0-9]+)", name)
+    return ([int(part) if part.isdigit() else part for part in parts], name)
+
+
 def _load_frames_from_zip(zip_path):
     frames = []
     img_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
     with zipfile.ZipFile(zip_path, "r") as zf:
-        names = sorted(n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts))
+        names = sorted((n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts)),
+                       key=_natural_name_key)
         for name in names:
             with Image.open(io.BytesIO(zf.read(name))) as im:
                 im.load()

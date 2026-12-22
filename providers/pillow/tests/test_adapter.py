@@ -502,6 +502,38 @@ class Adapter(unittest.TestCase):
                 self.assertEqual(out["props"]["mode"], "RGB")
                 self.assertEqual(_open_copy(out["path"]).mode, "RGB")
 
+    def test_numbered_zip_frames_keep_numeric_order(self):
+        frames = os.path.join(self.dir, "numbered.zip")
+        colors = {1: (255, 0, 0, 255), 2: (0, 255, 0, 255), 10: (0, 0, 255, 255)}
+        with zipfile.ZipFile(frames, "w") as archive:
+            for number, color in colors.items():
+                buf = io.BytesIO()
+                Image.new("RGBA", (8, 8), color).save(buf, "PNG")
+                archive.writestr(f"frame_{number}.png", buf.getvalue())
+
+        result = self.call({"method": "invoke", "params": {
+            "capability": "image.animated.assemble@1", "settings": {"fps": 1, "loop": 0, "format": "gif"},
+            "inputs": {"frames": {"path": frames}}, "output_dir": self.dir,
+        }})[0]
+        with Image.open(result["result"]["outputs"]["image"]["path"]) as animation:
+            ordered = []
+            for index in range(animation.n_frames):
+                animation.seek(index)
+                ordered.append(animation.convert("RGBA").getpixel((4, 4)))
+        self.assertEqual(ordered, list(colors.values()))
+
+        result = self.call({"method": "invoke", "params": {
+            "capability": "animation.sprite.pack@1", "settings": {"columns": 3, "padding": 0},
+            "inputs": {"frames": {"path": frames}}, "output_dir": self.dir,
+        }})[0]
+        sheet = result["result"]["outputs"]["sprite_sheet"]
+        self.assertEqual([entry["name"] for entry in sheet["props"]["atlas"]],
+                         ["frame_1.png", "frame_2.png", "frame_10.png"])
+        image = _open_copy(sheet["path"])
+        self.assertEqual(image.getpixel((4, 4)), colors[1])
+        self.assertEqual(image.getpixel((12, 4)), colors[2])
+        self.assertEqual(image.getpixel((20, 4)), colors[10])
+
 
 if __name__ == "__main__":
     unittest.main()

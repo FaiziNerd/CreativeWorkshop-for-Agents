@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import wave
+import zipfile
 
 import imageio_ffmpeg
 
@@ -572,6 +573,28 @@ class FFmpegAdapterTests(unittest.TestCase):
 
         bad = self.invoke("video.nope@1", "video", self.video)
         self.assertEqual(bad["error"]["data"]["code"], "provider.unsupported")
+
+    def test_numbered_zip_frames_keep_numeric_order(self):
+        frames = os.path.join(self.tmp, "numbered.zip")
+        colors = {1: "red", 2: "lime", 10: "blue"}
+        with zipfile.ZipFile(frames, "w") as archive:
+            for number, color in colors.items():
+                frame = os.path.join(self.tmp, f"frame_{number}.png")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                                f"color=c={color}:s=8x8", "-frames:v", "1", frame], check=True)
+                archive.write(frame, f"frame_{number}.png")
+
+        res = self.invoke("video.frames.assemble@1", "frames", frames, {"fps": 1})
+        self.assertIn("result", res)
+        raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["video"]["path"],
+                                       "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        frame_size = 8 * 8 * 3
+        self.assertEqual(len(raw), len(colors) * frame_size)
+        for index, dominant in enumerate(range(3)):
+            offset = index * frame_size + (4 * 8 + 4) * 3
+            pixel = tuple(raw[offset:offset + 3])
+            self.assertGreater(pixel[dominant], 200, pixel)
+            self.assertLess(sum(pixel) - pixel[dominant], 80, pixel)
 
     def test_mute_vp8_webm_copies_video_without_audio(self):
         clip = os.path.join(self.tmp, "with audio.webm")

@@ -1339,13 +1339,19 @@ def video_composite_stack(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _natural_name_key(name):
+    parts = re.split(r"([0-9]+)", name)
+    return ([int(part) if part.isdigit() else part for part in parts], name)
+
+
 def video_frames_assemble(zip_path, s, out_dir):
     fps = max(1.0, float(s.get("fps", 24.0)))
     stage = tempfile.mkdtemp(dir=out_dir)
     img_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
-            names = sorted(n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts))
+            names = sorted((n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts)),
+                           key=_natural_name_key)
             if not names:
                 raise ValueError("ZIP archive contains no image frames")
             ext = os.path.splitext(names[0])[1].lower()
