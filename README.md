@@ -26,7 +26,7 @@
 
 <br />
 
-<img src="docs/assets/demo.gif" alt="CreativeWorkshop animated demo: plain-English prompt to Claude executing photo, vector SVG, video, audio, 3D, and PDF tools offline" width="100%" />
+<img src="docs/assets/demo.gif" alt="CreativeWorkshop removes the background from a camera photo, extracts five colors and turns a 2.13 MB PNG into a 151 KB WebP." width="100%" />
 
 <br />
 <br />
