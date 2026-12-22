@@ -34,6 +34,21 @@ class TestScourAdapter(unittest.TestCase):
         })
         self.assertEqual(result["outputs"]["vector"]["props"]["viewBox"], "100 50 20 40")
 
+    def test_crop_ignores_defs_and_other_non_rendered_containers(self):
+        with open(self.svg, "w", encoding="utf-8") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">'
+                    '<defs><rect x="500" y="500" width="100" height="100"/>'
+                    '<clipPath id="clip"><rect x="-50" y="-50" width="10" height="10"/></clipPath></defs>'
+                    '<symbol id="s"><circle cx="900" cy="900" r="10"/></symbol>'
+                    '<rect x="10" y="10" width="20" height="20"/></svg>')
+        result = adapter.invoke({
+            "capability": "vector.svg.crop-to-content@1",
+            "inputs": {"vector": {"path": self.svg, "format": "svg"}},
+            "settings": {},
+            "output_dir": self.tmp.name,
+        })
+        self.assertEqual(result["outputs"]["vector"]["props"]["viewBox"], "10 10 20 20")
+
     def test_optimize_recolor_crop(self):
         out_dir = os.path.join(self.tmp.name, "out")
         os.makedirs(out_dir)

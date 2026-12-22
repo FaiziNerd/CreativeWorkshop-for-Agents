@@ -212,7 +212,14 @@ def _compose(outer, inner):
     return (a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f)
 
 
+_NON_RENDERED = {"defs", "symbol", "clippath", "mask", "pattern", "marker", "lineargradient",
+                 "radialgradient", "filter"}
+
+
 def _walk(elem, matrix=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)):
+    tag = elem.tag.split("}")[-1].lower()
+    if tag in _NON_RENDERED:
+        return
     matrix = _compose(matrix, _transform(elem.get("transform")))
     yield elem, matrix
     for child in elem:
