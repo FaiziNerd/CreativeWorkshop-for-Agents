@@ -452,7 +452,11 @@ def white_balance(image, s):
 # ---------------------------------------------------------------- filters & colour
 
 def blur(image, s):
-    return image.filter(ImageFilter.GaussianBlur(s["radius"]))
+    gaussian = ImageFilter.GaussianBlur(s["radius"])
+    if not _has_alpha(image):
+        return image.filter(gaussian)
+    # Weight colours by opacity, or the hidden colour of transparent pixels bleeds into the edges.
+    return image.convert("RGBA").convert("RGBa").filter(gaussian).convert("RGBA")
 
 
 def sharpen(image, s):

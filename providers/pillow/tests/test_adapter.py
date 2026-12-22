@@ -371,6 +371,15 @@ class Adapter(unittest.TestCase):
         })
         self.assertIn("result", wm)
 
+    def test_blur_does_not_darken_transparent_edges(self):
+        image = Image.new("RGBA", (60, 60), (0, 0, 0, 0))
+        image.paste((255, 0, 0, 255), (20, 20, 40, 40))
+        out = self.invoke("image.filter.blur@1", {"radius": 4}, self.png("logo.png", image))["result"]["outputs"]["image"]
+        red, green, blue, alpha = _open_copy(out["path"]).getpixel((20, 30))
+        self.assertGreater(red, 250)
+        self.assertEqual((green, blue), (0, 0))
+        self.assertTrue(100 < alpha < 160, alpha)
+
     def test_palette_ignores_transparent_pixels(self):
         image = Image.new("RGBA", (40, 20), (0, 0, 0, 0))
         image.paste((220, 30, 30, 255), (0, 0, 10, 10))
