@@ -86,7 +86,8 @@ def _probe(path):
                           encoding="utf-8", errors="replace")
     text = proc.stderr or ""
     info = {"duration": 0.0, "width": 0, "height": 0, "sample_rate": 44100, "has_video": False, "has_audio": False,
-            "fps": 0.0, "video_codec": None, "pixels": None, "audio_codec": None, "channels": 0, "hdr": False}
+            "fps": 0.0, "video_codec": None, "pixels": None, "audio_codec": None, "channels": 0, "hdr": False,
+            "alpha": False}
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
     if m:
         info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -103,6 +104,7 @@ def _probe(path):
         info["pixels"] = pixels.group(1) if pixels else None
         info["fps"] = float(fps.group(1)) * (1000 if fps.group(2) else 1) if fps else 0.0
         info["hdr"] = bool(re.search(r"arib-std-b67|smpte2084", line))
+        info["alpha"] = bool(re.search(r"alpha_mode\s*:\s*1", text[vm.start():]))
         turned = re.search(r"rotation of (-?[\d.]+)", text[vm.start():])
         if turned and round(abs(float(turned.group(1)))) % 180 == 90:     # a phone held upright
             info["width"], info["height"] = info["height"], info["width"]
@@ -119,6 +121,17 @@ def _probe(path):
         info["channels"] = int(counted.group(1)) if counted else \
             sum(map(int, surround.groups())) if surround else {"mono": 1}.get(layout, 2)
     return info
+
+
+def _sdr(info):
+    """The filter that brings an HDR picture to ordinary colours, or nothing for any other picture."""
+    return HDR_TO_SDR if info["hdr"] else ""
+
+
+def _picture(path, info):
+    """Input arguments that keep a transparent WebM transparent: FFmpeg's own VP8 and VP9 decoders drop it."""
+    decoder = {"vp8": "libvpx", "vp9": "libvpx-vp9"}.get(info["video_codec"]) if info["alpha"] else None
+    return (["-c:v", decoder] if decoder else []) + ["-i", path]
 
 
 def _png_props(path):
@@ -585,7 +598,7 @@ def video_format_convert(inp, s, out_dir):
     fmt = s.get("format", "mp4")
     crf = int(s.get("crf", 23))
     out = os.path.join(out_dir, f"video.{fmt}")
-    _run(["-i", inp] + _video_encode_args(fmt, crf=crf) + [out])
+    _run(_picture(inp, _probe(inp)) + _video_encode_args(fmt, crf=crf) + [out])
     return {"video": _video_out(out, fmt)}
 
 
@@ -594,14 +607,15 @@ def video_format_to_animation(inp, s, out_dir):
     fps = int(s.get("fps", 12))
     width = int(s.get("width", 320))
     out = os.path.join(out_dir, f"animation.{fmt}")
+    info = _probe(inp)
+    source, look = _picture(inp, info), f"fps={fps},{_sdr(info)}scale={width}:-1:flags=lanczos"
     if fmt == "gif":
-        vf = f"fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-        _run(["-i", inp, "-vf", vf, "-loop", "0", out])
+        vf = f"{look},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
+        _run(source + ["-vf", vf, "-loop", "0", out])
     elif fmt == "webp":
-        _run(["-i", inp, "-vf", f"fps={fps},scale={width}:-1:flags=lanczos",
-              "-c:v", "libwebp", "-loop", "0", "-quality", "75", "-an", out])
+        _run(source + ["-vf", look, "-c:v", "libwebp", "-loop", "0", "-quality", "75", "-an", out])
     else:
-        _run(["-i", inp, "-vf", f"fps={fps},scale={width}:-1:flags=lanczos", "-plays", "0", "-f", "apng", "-an", out])
+        _run(source + ["-vf", look, "-plays", "0", "-f", "apng", "-an", out])
     return {"image": {"path": out, "format": fmt, "props": {"format": fmt, "fps": fps, "width": width}}}
 
 
@@ -610,9 +624,10 @@ def video_frames_contact_sheet(inp, s, out_dir):
     rows = int(s.get("rows", 2))
     tw = int(s.get("tile_width", 160))
     total_tiles = max(1, cols * rows)
-    dur = max(0.2, _probe(inp)["duration"])
+    info = _probe(inp)
+    dur = max(0.2, info["duration"])
     out = os.path.join(out_dir, "contact-sheet.png")
-    vf = f"fps={total_tiles}/{dur},scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
+    vf = f"fps={total_tiles}/{dur},{_sdr(info)}scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
     _run(["-i", inp, "-vf", vf, "-frames:v", "1", out])
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
@@ -623,11 +638,14 @@ def video_frames_thumbnail(inp, s, out_dir):
     out = os.path.join(out_dir, "thumbnail.png")
     vf_parts = []
     args = []
+    info = _probe(inp)
     if t >= 0:
-        args += ["-ss", str(t), "-i", inp]
+        args += ["-ss", str(t)]
     else:
-        args += ["-i", inp]
         vf_parts.append("thumbnail=n=30")
+    args += _picture(inp, info)
+    if info["hdr"]:
+        vf_parts.append(_sdr(info).rstrip(","))
     if width > 0:
         vf_parts.append(f"scale={width}:-1:flags=lanczos")
     if vf_parts:
@@ -635,7 +653,7 @@ def video_frames_thumbnail(inp, s, out_dir):
     args += ["-frames:v", "1", out]
     _run(args)
     if not os.path.isfile(out):
-        raise ValueError(f"no frame at {t}s; the video is {_probe(inp)['duration']:.2f}s long")
+        raise ValueError(f"no frame at {t}s; the video is {info['duration']:.2f}s long")
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
 
@@ -744,7 +762,7 @@ def _ratio(aspect):
 
 def video_transform_reframe(inp, s, out_dir, faces=None):
     ratio = _ratio(s.get("aspect", "9:16"))
-    sdr = HDR_TO_SDR if _probe(inp)["hdr"] else ""
+    sdr = _sdr(_probe(inp))
     tw = _even(int(s.get("width", 360)))
     th = _even(tw / ratio)
     mode = s.get("mode", "crop")
@@ -913,10 +931,12 @@ def video_frames_extract(inp, s, out_dir):
     fps = float(s.get("fps", 2.0))
     fmt = str(s.get("format", "png")).lower()
     max_frames = int(s.get("max_frames", 24))
+    info = _probe(inp)
+    look = f"fps={fps}:eof_action=pass," + _sdr(info)
     stage = tempfile.mkdtemp(dir=out_dir)
     try:
         pattern = os.path.join(stage, f"frame_%04d.{fmt}")
-        _run(["-i", inp, "-vf", f"fps={fps}:eof_action=pass", "-frames:v", str(max_frames), pattern])
+        _run(_picture(inp, info) + ["-vf", look.rstrip(","), "-frames:v", str(max_frames), pattern])
         out = os.path.join(out_dir, "frames.zip")
         files = _pack_zip(stage, out, {"fps": fps, "format": fmt})
     finally:
@@ -1017,7 +1037,7 @@ def video_timeline_concat(inp, s, out_dir):
     filters = []
     v_labels = []
     for idx, info in enumerate(streams):
-        filters.append(f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]")
+        filters.append(f"[{idx}:v]{_sdr(info)}scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]")
         v_labels.append(f"[v{idx}]")
         if info["has_audio"]:
             v_labels.append(f"[{idx}:a]")
@@ -1056,8 +1076,12 @@ def video_composite_overlay(inp, s, out_dir):
     }
     ox, oy = coords[pos]
     out = os.path.join(out_dir, "overlay.mp4")
-    fc = f"[1:v]scale={ov_w}:-2[ov];[0:v][ov]overlay={ox}:{oy}[v]"
-    args = ["-i", inp, "-i", ov_path, "-filter_complex", fc, "-map", "[v]"]
+    ov_info = _probe(ov_path)
+    base = f"[0:v]{_sdr(info)}null[base];" if info["hdr"] else ""
+    fc = f"{base}[1:v]{_sdr(ov_info)}scale={ov_w}:-2[ov];{'[base]' if base else '[0:v]'}[ov]overlay={ox}:{oy}[v]"
+    args = ["-i", inp] + _picture(ov_path, ov_info) + ["-filter_complex", fc, "-map", "[v]"]
+    if info["duration"]:  # a longer overlay would hold the video on its last frame until it ends
+        args += ["-t", f"{info['duration']:.3f}"]
     if info["has_audio"]:
         args += ["-map", "0:a?"]
     args += _video_encode_args("mp4") + [out]
@@ -1351,8 +1375,8 @@ def video_composite_stack(inp, s, out_dir):
     w = max(2, (info["width"] or 320) // 2 * 2)
     h = max(2, (info["height"] or 240) // 2 * 2)
     stack_op = "vstack" if layout == "vertical" else "hstack"
-    fc = (f"[0:v]scale={w}:{h},setsar=1[v0];"
-          f"[1:v]scale={w}:{h},setsar=1[v1];"
+    fc = (f"[0:v]{_sdr(info)}scale={w}:{h},setsar=1[v0];"
+          f"[1:v]{_sdr(_probe(second))}scale={w}:{h},setsar=1[v1];"
           f"[v0][v1]{stack_op}=inputs=2:shortest=1[v]")
     out = os.path.join(out_dir, "stacked.mp4")
     args = ["-i", inp, "-i", second, "-filter_complex", fc, "-map", "[v]"]

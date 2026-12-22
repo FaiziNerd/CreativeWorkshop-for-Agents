@@ -475,6 +475,66 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertIn("yuv420p", facts)
         self.assertNotIn("arib-std-b67", facts)
 
+    def make(self, name, source, *options):
+        path = os.path.join(self.tmp, name)
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", source, *options, path], check=True, capture_output=True)
+        return path
+
+    def pixel(self, path, x, y, decoder=()):
+        """One (r, g, b, a) pixel of the first frame."""
+        return tuple(subprocess.check_output([FFMPEG, "-v", "error", *decoder, "-i", path, "-vf",
+                                              f"format=rgba,crop=1:1:{x}:{y}", "-frames:v", "1", "-f", "rawvideo", "-"]))
+
+    def assertColour(self, pixel, expected):
+        self.assertTrue(all(abs(a - b) <= 12 for a, b in zip(pixel, expected)), f"{pixel} is not {expected}")
+
+    def test_hdr_clips_keep_their_colours_in_stills_and_beside_other_clips(self):
+        hdr = self.make("hdr-red.mp4", "color=0xD07D4D:s=160x120:r=15:d=1,setparams=color_primaries=bt2020:"
+                        "color_trc=arib-std-b67:colorspace=bt2020nc", "-c:v", "libx264", "-pix_fmt", "yuv420p10le")
+        plain = self.make("plain.mp4", "color=black:s=160x120:r=15:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p")
+
+        def output(cap, inp, settings=None):
+            return next(iter(self.run_with(cap, {"video": inp}, settings)["result"]["outputs"].values()))["path"]
+
+        want = self.pixel(output("video.transform.reframe@1", hdr), 80, 60)
+        self.assertGreater(abs(want[1] - self.pixel(hdr, 80, 60)[1]), 40)  # the raw picture is visibly washed out
+        for settings in ({"time": 0}, {"time": -1}):
+            self.assertColour(self.pixel(output("video.frames.thumbnail@1", hdr, settings), 80, 60), want)
+        for fmt in ("gif", "apng"):
+            self.assertColour(self.pixel(output("video.format.to-animation@1", hdr, {"format": fmt}), 80, 60), want)
+        self.assertColour(self.pixel(output("video.frames.contact-sheet@1", hdr), 80, 60), want)
+        with zipfile.ZipFile(output("video.frames.extract@1", hdr)) as archive:
+            frame = archive.extract("frame_0001.png", tempfile.mkdtemp(dir=self.tmp))
+        self.assertColour(self.pixel(frame, 80, 60), want)
+        self.assertColour(self.pixel(output("video.timeline.concat@1", hdr, {"extra_videos": plain}), 80, 60), want)
+        self.assertColour(self.pixel(output("video.composite.stack@1", plain, {"second_video": hdr}), 240, 60), want)
+        overlaid = output("video.composite.overlay@1", plain, {"overlay_path": hdr, "position": "center"})
+        self.assertColour(self.pixel(overlaid, 80, 60), want)
+        under = output("video.composite.overlay@1", hdr, {"overlay_path": plain, "position": "center"})
+        self.assertColour(self.pixel(under, 10, 10), want)
+
+    def test_transparent_webm_stays_transparent(self):
+        plain = self.make("blue.mp4", "color=blue:s=160x120:r=15:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p")
+        for codec in ("libvpx", "libvpx-vp9"):
+            sticker = self.make(f"{codec}.webm", "color=red@0:s=80x80:r=15:d=1,format=rgba,"
+                                "drawbox=20:20:40:40:lime@1:fill:replace=1", "-c:v", codec, "-pix_fmt", "yuva420p",
+                                "-auto-alt-ref", "0")
+            res = self.run_with("video.composite.overlay@1", {"video": plain},
+                                {"overlay_path": sticker, "position": "center", "scale": 0.5})
+            video = res["result"]["outputs"]["video"]["path"]
+            self.assertColour(self.pixel(video, 44, 24), (0, 0, 255))
+            self.assertColour(self.pixel(video, 80, 60), (0, 255, 0))
+            for cap, settings, decoder in (("video.format.to-animation@1", {"width": 80}, ()),
+                                           ("video.frames.thumbnail@1", {}, ()),
+                                           ("video.format.convert@1", {"format": "webm"}, ("-c:v", "libvpx-vp9"))):
+                made = next(iter(self.run_with(cap, {"video": sticker}, settings)["result"]["outputs"].values()))["path"]
+                self.assertEqual([self.pixel(made, x, x, decoder)[3] for x in (4, 40)], [0, 255], (codec, cap))
+
+    def test_a_longer_overlay_does_not_stretch_the_video(self):
+        longer = self.make("longer.mp4", "testsrc2=s=160x120:r=15:d=5", "-c:v", "libx264", "-pix_fmt", "yuv420p")
+        res = self.run_with("video.composite.overlay@1", {"video": self.video}, {"overlay_path": longer})
+        self.assertAlmostEqual(res["result"]["outputs"]["video"]["props"]["duration"], 2, delta=0.1)
+
     def test_audio_analysis_and_processing(self):
         loud = self.invoke("audio.analyze.loudness@1", "audio", self.audio)
         self.assertIn("integrated_lufs", loud["result"]["outputs"]["loudness"]["props"])
