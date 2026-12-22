@@ -887,7 +887,7 @@ def composite_mask(image, s):
         ImageDraw.Draw(mask).ellipse([pad_x, pad_y, rgba.width - pad_x, rgba.height - pad_y], fill=255)
     if invert_mask:
         mask = ImageOps.invert(mask)
-    rgba.putalpha(mask)
+    rgba.putalpha(ImageChops.multiply(rgba.getchannel("A"), mask))  # what was transparent stays transparent
     return rgba
 
 

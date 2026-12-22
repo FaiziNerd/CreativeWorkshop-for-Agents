@@ -377,6 +377,17 @@ class Adapter(unittest.TestCase):
         out = self.invoke("image.analyze.palette@1", path=self.png("logo.png", image))
         self.assertEqual(out["result"]["outputs"]["palette"]["props"]["colors"], ["#dc1e1e"])
 
+    def test_mask_keeps_existing_transparency(self):
+        image = Image.new("RGBA", (20, 20), (255, 0, 0, 0))
+        image.paste((0, 255, 0, 255), (10, 0, 20, 20))
+        path = self.png("cutout.png", image)
+        for level, invert in ((255, False), (0, True)):
+            with self.subTest(invert=invert):
+                mask = self.png("mask.png", Image.new("L", (20, 20), level))
+                out = self.invoke("image.composite.mask@1", {"mask_path": mask, "invert": invert}, path)
+                alpha = _open_copy(out["result"]["outputs"]["image"]["path"]).getchannel("A")
+                self.assertEqual((alpha.getpixel((2, 10)), alpha.getpixel((15, 10))), (0, 255))
+
     def test_histogram_palette_and_typeset_text(self):
         hist_out = self.invoke("image.analyze.histogram@1")["result"]["outputs"]["histogram"]
         with open(hist_out["path"], encoding="utf-8") as f:
