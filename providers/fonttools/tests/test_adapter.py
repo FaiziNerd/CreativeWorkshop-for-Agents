@@ -95,6 +95,12 @@ class FontToolsTests(unittest.TestCase):
         self.assertEqual(len(report["codepoints_hex"]), report["codepoint_count"])
         self.assertEqual(report["sample_checked"], "ABC")
 
+    def test_subset_of_an_otf_font_is_named_otf(self):
+        otf = self.invoke("font.convert.outlines@1", settings={"target": "otf"})["result"]["outputs"]["font"]["path"]
+        for source, expected in ((otf, "otf"), (FONT, "ttf")):
+            font = self.invoke("font.subset.characters@1", source, {"text": "A", "format": "ttf"})["result"]["outputs"]["font"]
+            self.assertEqual((font["format"], os.path.splitext(font["path"])[1]), (expected, f".{expected}"))
+
     def test_rename_leaves_no_old_names(self):
         path = os.path.join(self.tmp, "localized.ttf")
         with TTFont(FONT) as font:

@@ -159,7 +159,6 @@ def subset_characters(inp, s, out_dir):
     text = str(s.get("text", "ABC"))
     unicodes = str(s.get("unicodes", "")).strip()
     fmt = s.get("format", "woff2")
-    out = os.path.join(out_dir, f"subset.{fmt}")
     options = ft_subset.Options()
     options.flavor = None if fmt == "ttf" else fmt
     subsetter = ft_subset.Subsetter(options=options)
@@ -168,6 +167,9 @@ def subset_characters(inp, s, out_dir):
         before = len(font.getGlyphOrder())
         subsetter.subset(font)
         after = len(font.getGlyphOrder())
+        if fmt == "ttf" and ("CFF " in font or "CFF2" in font):
+            fmt = "otf"  # the outlines stay as they are, so name the file for what it holds
+        out = os.path.join(out_dir, f"subset.{fmt}")
         ft_subset.save_font(font, out, options)
     return {"font": {"path": out, "format": fmt,
                      "props": {"format": fmt, "glyphs_before": before, "glyphs_after": after,
