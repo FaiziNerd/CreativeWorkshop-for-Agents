@@ -8,7 +8,9 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
 import trimesh
+from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -45,6 +47,38 @@ class TrimeshTests(unittest.TestCase):
                     "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
                     + "\n".join(corners + faces) + "\n")
         return path
+
+    def textured(self, faces=12):
+        """A cube as 3D editors export it: every triangle has its own corners, and a picture on its surface."""
+        corners = trimesh.creation.box().triangles[:faces].reshape(-1, 3)
+        skin = trimesh.visual.TextureVisuals(uv=np.tile([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], (faces, 1)),
+                                             image=Image.new("RGB", (8, 8), (255, 0, 0)))
+        path = os.path.join(self.tmp, "textured.glb")
+        trimesh.Trimesh(corners, np.arange(len(corners)).reshape(-1, 3), visual=skin, process=False).export(path)
+        return path
+
+    def test_texture_seams_are_not_gaps(self):
+        path = self.textured()
+        report = self.invoke("3d.analyze.inspect@1", mesh_path=path)["result"]["outputs"]["report"]
+        self.assertTrue(report["props"]["is_watertight"])
+        size = self.invoke("3d.analyze.measure@1", mesh_path=path)["result"]["outputs"]["measurements"]
+        self.assertEqual(size["props"], {"surface_area": 6.0, "volume": 1.0})
+
+    def test_edits_keep_the_texture(self):
+        for cap in ("3d.format.convert@1", "3d.mesh.transform@1", "3d.mesh.repair@1"):
+            with self.subTest(capability=cap):
+                out = self.invoke(cap, {"format": "glb"}, self.textured())["result"]["outputs"]["mesh"]["path"]
+                picture = trimesh.load(out, force="mesh").visual.material.baseColorTexture
+                self.assertEqual(picture.convert("RGB").getpixel((4, 4)), (255, 0, 0))
+
+    def test_repair_fills_holes_but_not_texture_seams(self):
+        for faces in (12, 11):      # a whole cube, and one that lacks a triangle
+            with self.subTest(faces=faces):
+                mesh = self.invoke("3d.mesh.repair@1", mesh_path=self.textured(faces))["result"]["outputs"]["mesh"]
+                self.assertEqual((mesh["props"]["faces"], mesh["props"]["watertight"]), (12, True))
+                fixed = trimesh.load(mesh["path"], force="mesh")
+                self.assertAlmostEqual(fixed.area, 6.0)
+                self.assertAlmostEqual(fixed.volume, 1.0)       # negative when faces point inwards
 
     def test_meshes_with_a_colour_per_face(self):
         path = self.painted(["0 0 0", "1 0 0", "0 1 0", "0 0 1"],
