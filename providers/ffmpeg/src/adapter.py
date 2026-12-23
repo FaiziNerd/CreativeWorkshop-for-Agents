@@ -5,6 +5,7 @@ Knows only FFmpeg and the protocol; knows nothing about the rest of CreativeWork
 """
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -101,7 +102,8 @@ def _probe(path):
                           encoding="utf-8", errors="replace")
     text = proc.stderr or ""
     info = {"duration": 0.0, "width": 0, "height": 0, "sample_rate": 44100, "has_video": False, "has_audio": False,
-            "fps": 0.0, "video_codec": None, "pixels": None, "audio_codec": None, "channels": 0, "hdr": False}
+            "fps": 0.0, "video_codec": None, "pixels": None, "audio_codec": None, "channels": 0, "hdr": False,
+            "alpha": False}
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
     if m:
         info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -118,6 +120,7 @@ def _probe(path):
         info["pixels"] = pixels.group(1) if pixels else None
         info["fps"] = float(fps.group(1)) * (1000 if fps.group(2) else 1) if fps else 0.0
         info["hdr"] = bool(re.search(r"arib-std-b67|smpte2084", line))
+        info["alpha"] = bool(re.search(r"alpha_mode\s*:\s*1", text[vm.start():]))
         turned = re.search(r"rotation of (-?[\d.]+)", text[vm.start():])
         if turned and round(abs(float(turned.group(1)))) % 180 == 90:     # a phone held upright
             info["width"], info["height"] = info["height"], info["width"]
@@ -131,6 +134,17 @@ def _probe(path):
         layout = layout.group(1).strip() if layout else "stereo"
         info["channels"], info["channel_layout"] = _channel_layout(layout)
     return info
+
+
+def _sdr(info):
+    """The filter that brings an HDR picture to ordinary colours, or nothing for any other picture."""
+    return HDR_TO_SDR if info["hdr"] else ""
+
+
+def _picture(path, info):
+    """Input arguments that keep a transparent WebM transparent: FFmpeg's own VP8 and VP9 decoders drop it."""
+    decoder = {"vp8": "libvpx", "vp9": "libvpx-vp9"}.get(info["video_codec"]) if info["alpha"] else None
+    return (["-c:v", decoder] if decoder else []) + ["-i", path]
 
 
 def _png_props(path):
@@ -199,15 +213,21 @@ def _video_encode_args(fmt="mp4", crf=23, preset="fast"):
 
 # ---------------------------------------------------------------- audio handlers
 
+def _measured(value):
+    """FFmpeg reports levels as text, and silence as -inf, which JSON cannot hold."""
+    number = float(value) if value is not None else math.inf
+    return number if math.isfinite(number) else None
+
+
 def audio_analyze_loudness(inp, s, out_dir):
     stderr = _run(["-i", inp, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
     match = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr, re.DOTALL)
     parsed = json.loads(match.group(0)) if match else {}
     data = {
-        "integrated_lufs": parsed.get("input_i"),
-        "true_peak_dbtp": parsed.get("input_tp"),
-        "loudness_range_lu": parsed.get("input_lra"),
-        "threshold_lufs": parsed.get("input_thresh"),
+        "integrated_lufs": _measured(parsed.get("input_i")),
+        "true_peak_dbtp": _measured(parsed.get("input_tp")),
+        "loudness_range_lu": _measured(parsed.get("input_lra")),
+        "threshold_lufs": _measured(parsed.get("input_thresh")),
         "duration": round(_probe(inp)["duration"], 3),
     }
     path = os.path.join(out_dir, "loudness.json")
@@ -379,8 +399,8 @@ def _encode_lossy(args, codec, bitrate, out):
     try:
         _run(args + ["-b:a", bitrate, out])
     except RuntimeError:
-        # libvorbis refuses bitrates that are too high for the sample rate and channel count: step down.
-        if codec != "libvorbis" or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
+        # These refuse bitrates that are too high for the sample rate or channel count: step down.
+        if codec not in ("libvorbis", "libopus") or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
             raise
         _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out)
 
@@ -472,7 +492,7 @@ def audio_restore_denoise(inp, s, out_dir):
 
 
 def audio_synthesize_tone(spec_path, s, out_dir):
-    with open(spec_path, encoding="utf-8") as f:
+    with open(spec_path, encoding="utf-8-sig") as f:
         overrides = json.load(f)
     if not isinstance(overrides, dict):
         raise ValueError("tone spec must be a JSON object")
@@ -608,7 +628,7 @@ def video_format_convert(inp, s, out_dir):
     fmt = s.get("format", "mp4")
     crf = int(s.get("crf", 23))
     out = os.path.join(out_dir, f"video.{fmt}")
-    _run(["-i", inp] + _video_encode_args(fmt, crf=crf) + [out])
+    _run(_picture(inp, _probe(inp)) + _video_encode_args(fmt, crf=crf) + [out])
     return {"video": _video_out(out, fmt)}
 
 
@@ -617,14 +637,15 @@ def video_format_to_animation(inp, s, out_dir):
     fps = int(s.get("fps", 12))
     width = int(s.get("width", 320))
     out = os.path.join(out_dir, f"animation.{fmt}")
+    info = _probe(inp)
+    source, look = _picture(inp, info), f"fps={fps},{_sdr(info)}scale={width}:-1:flags=lanczos"
     if fmt == "gif":
-        vf = f"fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-        _run(["-i", inp, "-vf", vf, "-loop", "0", out])
+        vf = f"{look},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
+        _run(source + ["-vf", vf, "-loop", "0", out])
     elif fmt == "webp":
-        _run(["-i", inp, "-vf", f"fps={fps},scale={width}:-1:flags=lanczos",
-              "-c:v", "libwebp", "-loop", "0", "-quality", "75", "-an", out])
+        _run(source + ["-vf", look, "-c:v", "libwebp", "-loop", "0", "-quality", "75", "-an", out])
     else:
-        _run(["-i", inp, "-vf", f"fps={fps},scale={width}:-1:flags=lanczos", "-plays", "0", "-f", "apng", "-an", out])
+        _run(source + ["-vf", look, "-plays", "0", "-f", "apng", "-an", out])
     return {"image": {"path": out, "format": fmt, "props": {"format": fmt, "fps": fps, "width": width}}}
 
 
@@ -633,9 +654,10 @@ def video_frames_contact_sheet(inp, s, out_dir):
     rows = int(s.get("rows", 2))
     tw = int(s.get("tile_width", 160))
     total_tiles = max(1, cols * rows)
-    dur = max(0.2, _probe(inp)["duration"])
+    info = _probe(inp)
+    dur = max(0.2, info["duration"])
     out = os.path.join(out_dir, "contact-sheet.png")
-    vf = f"fps={total_tiles}/{dur},scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
+    vf = f"fps={total_tiles}/{dur},{_sdr(info)}scale={tw}:-1:flags=lanczos,tile={cols}x{rows}"
     _run(["-i", inp, "-vf", vf, "-frames:v", "1", out])
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
@@ -646,11 +668,14 @@ def video_frames_thumbnail(inp, s, out_dir):
     out = os.path.join(out_dir, "thumbnail.png")
     vf_parts = []
     args = []
+    info = _probe(inp)
     if t >= 0:
-        args += ["-ss", str(t), "-i", inp]
+        args += ["-ss", str(t)]
     else:
-        args += ["-i", inp]
         vf_parts.append("thumbnail=n=30")
+    args += _picture(inp, info)
+    if info["hdr"]:
+        vf_parts.append(_sdr(info).rstrip(","))
     if width > 0:
         vf_parts.append(f"scale={width}:-1:flags=lanczos")
     if vf_parts:
@@ -658,7 +683,7 @@ def video_frames_thumbnail(inp, s, out_dir):
     args += ["-frames:v", "1", out]
     _run(args)
     if not os.path.isfile(out):
-        raise ValueError(f"no frame at {t}s; the video is {_probe(inp)['duration']:.2f}s long")
+        raise ValueError(f"no frame at {t}s; the video is {info['duration']:.2f}s long")
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
 
 
@@ -673,7 +698,8 @@ def video_subtitle_convert(inp, s, out_dir):
     fmt = s.get("format", "vtt")
     codec = {"srt": "srt", "vtt": "webvtt", "ass": "ass"}[fmt]
     out = os.path.join(out_dir, f"subtitles.{fmt}")
-    _run(["-i", inp, "-c:s", codec, out])
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        _run(["-i", _utf8_subtitles(inp, stage), "-c:s", codec, out])
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
 
 
@@ -687,13 +713,15 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
         codec = "ass"
     out = os.path.join(out_dir, f"video.{fmt}")
     # the new track goes first, so its language tag is always subtitle stream 0
-    args = ["-i", inp, "-i", subtitle, "-map", "0:v", "-map", "0:a?", "-map", "1:s:0", "-map", "0:s?"]
+    args = ["-map", "0:v", "-map", "0:a?", "-map", "1:s:0", "-map", "0:s?"]
     if fmt == "mkv" and inp.lower().endswith(".mkv"):
         # Keep existing subtitle styles and attached fonts. Only encode the new track.
         args += ["-map", "0:t?", "-c", "copy", "-c:s:0", codec]
     else:
         args += ["-c", "copy", "-c:s", codec]
-    _run(args + ["-metadata:s:s:0", f"language={language}", out])
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        _run(["-i", inp, "-i", _utf8_subtitles(subtitle, stage)] + args
+             + ["-metadata:s:s:0", f"language={language}", out])
     return {"video": _video_out(out, fmt)}
 
 
@@ -767,7 +795,7 @@ def _ratio(aspect):
 
 def video_transform_reframe(inp, s, out_dir, faces=None):
     ratio = _ratio(s.get("aspect", "9:16"))
-    sdr = HDR_TO_SDR if _probe(inp)["hdr"] else ""
+    sdr = _sdr(_probe(inp))
     tw = _even(int(s.get("width", 360)))
     th = _even(tw / ratio)
     mode = s.get("mode", "crop")
@@ -936,10 +964,12 @@ def video_frames_extract(inp, s, out_dir):
     fps = float(s.get("fps", 2.0))
     fmt = str(s.get("format", "png")).lower()
     max_frames = int(s.get("max_frames", 24))
+    info = _probe(inp)
+    look = f"fps={fps}:eof_action=pass," + _sdr(info)
     stage = tempfile.mkdtemp(dir=out_dir)
     try:
         pattern = os.path.join(stage, f"frame_%04d.{fmt}")
-        _run(["-i", inp, "-vf", f"fps={fps}:eof_action=pass", "-frames:v", str(max_frames), pattern])
+        _run(_picture(inp, info) + ["-vf", look.rstrip(","), "-frames:v", str(max_frames), pattern])
         out = os.path.join(out_dir, "frames.zip")
         files = _pack_zip(stage, out, {"fps": fps, "format": fmt})
     finally:
@@ -1002,9 +1032,36 @@ def _parse_srt_time(ts):
     return float(ts)
 
 
+def _read_subtitles(path):
+    """The text of a UTF-8 or UTF-16 subtitle file. Other encodings cannot be told apart, so they are refused."""
+    with open(path, "rb") as f:
+        data = f.read()
+    encoding = "utf-8-sig"
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encoding = "utf-16"
+    elif b"\0" in data[:2]:  # UTF-16 without a byte order mark: the first character is always a plain one
+        encoding = "utf-16-be" if data[0] == 0 else "utf-16-le"
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        raise ValueError("could not read the subtitles because they are not UTF-8 or UTF-16: "
+                         "save the file as UTF-8 and try again") from None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _utf8_subtitles(path, folder):
+    """FFmpeg drops each line that is not UTF-8 and still succeeds, so give it a copy that is."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".srt", ".vtt", ".ass", ".ssa"):
+        return path
+    copy = os.path.join(folder, f"subtitles{ext}")
+    with open(copy, "w", encoding="utf-8", newline="\n") as f:
+        f.write(_read_subtitles(path))
+    return copy
+
+
 def _parse_subtitles(path, keep_tags=False):
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        raw = f.read()
+    raw = _read_subtitles(path)
     cues = []
     blocks = re.split(r"\r?\n\r?\n+", raw.strip())
     for block in blocks:
@@ -1041,7 +1098,7 @@ def video_timeline_concat(inp, s, out_dir):
     filters = []
     v_labels = []
     for idx, info in enumerate(streams):
-        filters.append(f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]")
+        filters.append(f"[{idx}:v]{_sdr(info)}scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v{idx}]")
         v_labels.append(f"[v{idx}]")
         if info["has_audio"]:
             filters.append(f"[{idx}:a]{sound}[sound{idx}]")
@@ -1081,8 +1138,12 @@ def video_composite_overlay(inp, s, out_dir):
     }
     ox, oy = coords[pos]
     out = os.path.join(out_dir, "overlay.mp4")
-    fc = f"[1:v]scale={ov_w}:-2[ov];[0:v][ov]overlay={ox}:{oy}[v]"
-    args = ["-i", inp, "-i", ov_path, "-filter_complex", fc, "-map", "[v]"]
+    ov_info = _probe(ov_path)
+    base = f"[0:v]{_sdr(info)}null[base];" if info["hdr"] else ""
+    fc = f"{base}[1:v]{_sdr(ov_info)}scale={ov_w}:-2[ov];{'[base]' if base else '[0:v]'}[ov]overlay={ox}:{oy}[v]"
+    args = ["-i", inp] + _picture(ov_path, ov_info) + ["-filter_complex", fc, "-map", "[v]"]
+    if info["duration"]:  # a longer overlay would hold the video on its last frame until it ends
+        args += ["-t", f"{info['duration']:.3f}"]
     if info["has_audio"]:
         args += ["-map", "0:a?"]
     args += _video_encode_args("mp4") + [out]
@@ -1181,8 +1242,7 @@ def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
     out = os.path.join(out_dir, "subtitled.mp4")
     sound = ["-c:a", "copy"] if info["audio_codec"] == "aac" else ["-c:a", "aac", "-b:a", "192k"]
     if sub_path:
-        with open(sub_path, encoding="utf-8-sig", errors="replace") as f:
-            empty = f.read().strip() in ("", "WEBVTT")
+        empty = _read_subtitles(sub_path).strip() in ("", "WEBVTT")
         cues = _parse_subtitles(sub_path, keep_tags=True)
         if empty and subtitle:      # nobody speaks: the video is already right
             _run(["-i", inp, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"] + sound + ["-movflags", "+faststart", out])
@@ -1376,8 +1436,8 @@ def video_composite_stack(inp, s, out_dir):
     w = max(2, (info["width"] or 320) // 2 * 2)
     h = max(2, (info["height"] or 240) // 2 * 2)
     stack_op = "vstack" if layout == "vertical" else "hstack"
-    fc = (f"[0:v]scale={w}:{h},setsar=1[v0];"
-          f"[1:v]scale={w}:{h},setsar=1[v1];"
+    fc = (f"[0:v]{_sdr(info)}scale={w}:{h},setsar=1[v0];"
+          f"[1:v]{_sdr(_probe(second))}scale={w}:{h},setsar=1[v1];"
           f"[v0][v1]{stack_op}=inputs=2:shortest=1[v]")
     out = os.path.join(out_dir, "stacked.mp4")
     args = ["-i", inp, "-i", second, "-filter_complex", fc, "-map", "[v]"]
@@ -1411,11 +1471,16 @@ def video_frames_assemble(zip_path, s, out_dir):
                            key=_natural_name_key)
             if not names:
                 raise ValueError("ZIP archive contains no image frames")
-            ext = os.path.splitext(names[0])[1].lower()
-            for idx, name in enumerate(names, start=1):
+            exts = [os.path.splitext(n)[1].lower().replace(".jpeg", ".jpg") for n in names]
+            # FFmpeg reads a numbered sequence in one format only and skips the rest
+            ext = exts[0] if len(set(exts)) == 1 else ".png"
+            for idx, (name, own) in enumerate(zip(names, exts), start=1):
                 dst = os.path.join(stage, f"frame_{idx:06d}{ext}")
-                with open(dst, "wb") as f:
+                src = dst if own == ext else os.path.join(stage, f"source{own}")
+                with open(src, "wb") as f:
                     f.write(zf.read(name))
+                if src != dst:
+                    _run(["-i", src, "-frames:v", "1", dst])
         pattern = os.path.join(stage, f"frame_%06d{ext}")
         out = os.path.join(out_dir, "assembled.mp4")
         _run(["-framerate", f"{fps:.3f}", "-i", pattern,
