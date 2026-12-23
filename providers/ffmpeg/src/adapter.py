@@ -80,6 +80,21 @@ def _measure(path):
     return int(times[-1][0]) * 3600 + int(times[-1][1]) * 60 + float(times[-1][2]) if times else 0.0
 
 
+def _channel_layout(label):
+    """Keep named speaker positions. Only known FFmpeg layouts may enter a filter."""
+    named = {"mono": 1, "stereo": 2, "downmix": 2, "binaural": 2, "quad": 4, "quad(side)": 4,
+             "hexagonal": 6, "octagonal": 8, "cube": 8, "hexadecagonal": 16}
+    if label in named:
+        return named[label], label
+    surround = re.fullmatch(r"(\d{1,2}(?:\.\d{1,2}){1,2})(?:\((?:side|back|front|wide|wide-side)\))?", label)
+    if surround:
+        return sum(map(int, surround[1].split("."))), label
+    count = re.match(r"(\d{1,2}) channels?\b", label)
+    if count:
+        return int(count[1]), f"{count[1]}c"
+    return 0, None
+
+
 def _probe(path):
     """Extract duration, resolution, sample rate, and stream presence via `ffmpeg -i`."""
     proc = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True, text=True,
@@ -114,10 +129,7 @@ def _probe(path):
         info["audio_codec"] = re.search(r"Audio:\s*(\w+)", line).group(1)
         layout = re.search(r"Hz,\s*([^,]+)", line)
         layout = layout.group(1).strip() if layout else "stereo"
-        counted = re.match(r"(\d+) channels", layout)
-        surround = re.match(r"(\d+)\.(\d+)", layout)
-        info["channels"] = int(counted.group(1)) if counted else \
-            sum(map(int, surround.groups())) if surround else {"mono": 1}.get(layout, 2)
+        info["channels"], info["channel_layout"] = _channel_layout(layout)
     return info
 
 
@@ -157,7 +169,9 @@ def _common_sound(infos):
     """Bring every clip to the fullest layout and rate among them. Left alone, FFmpeg follows the first
     clip, so one mono voice note turns all the music after it mono and dull."""
     heard = [info for info in infos if info["has_audio"]] or infos
-    layout = {0: "mono", 1: "mono", 6: "5.1", 8: "7.1"}.get(max(info["channels"] for info in heard), "stereo")
+    if any(info["has_audio"] and not info.get("channel_layout") for info in heard):
+        raise ValueError("unknown channel layout. Set the input speaker layout before combining these clips")
+    layout = max(heard, key=lambda info: info["channels"]).get("channel_layout", "mono")
     rate = max(info["sample_rate"] for info in heard)
     return rate, f"aresample={rate},aformat=channel_layouts={layout}"
 

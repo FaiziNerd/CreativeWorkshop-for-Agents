@@ -13,6 +13,7 @@ integration: cli
 runtime:
   type: venv
   python: "3.12"
+  requirements: requirements.txt
   network: none
   binary:
     darwin-arm64:
@@ -55,7 +56,7 @@ bindings:
   - document.pdf.watermark@1
   - document.pdf.read-form@1
 
-version: 0.2.1
+version: 0.2.2
 status: experimental
 license: Apache-2.0
 maintainers: []

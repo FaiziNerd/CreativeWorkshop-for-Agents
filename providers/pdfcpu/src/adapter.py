@@ -8,6 +8,8 @@ import sys
 import tempfile
 import zipfile
 
+import pikepdf
+
 PROVIDER = "pdfcpu"
 
 
@@ -67,12 +69,15 @@ def _require_font_chars(text):
                          "Use Latin letters, digits and common punctuation")
 
 
-def _refuse_hidden_lock(path):
-    # pdfcpu only sees a lock stored as its own object. With the lock written straight into the trailer
-    # it takes scrambled pages for plain ones and returns blank pages.
-    with open(path, "rb") as f:
-        if re.search(rb"/Encrypt\s*<<", f.read()):
-            raise ValueError("this PDF is password-protected; run document.pdf.decrypt on it first")
+def _require_plain_pdf(path):
+    """Inspect the active trailer, including direct dictionaries that pdfcpu overlooks."""
+    try:
+        with pikepdf.open(path) as pdf:
+            if not pdf.is_encrypted:
+                return
+    except pikepdf.PasswordError:
+        pass
+    raise ValueError("this PDF is password-protected. Run document.pdf.decrypt on it first")
 
 
 def delete_pages(inp, s, out_dir):
@@ -219,7 +224,8 @@ def pdf_merge(inp, s, out_dir):
     for src in sources:
         if not os.path.isfile(src):
             raise FileNotFoundError(f"PDF not found: {src}")
-        _refuse_hidden_lock(src)
+        if src != inp:
+            _require_plain_pdf(src)
     out = os.path.join(out_dir, "merged.pdf")
     args = ["merge"]
     if not bool(s.get("bookmarks", True)):
@@ -249,7 +255,7 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap not in HANDLERS:
         raise LookupError(cap)
-    _refuse_hidden_lock(params["inputs"]["document"]["path"])
+    _require_plain_pdf(params["inputs"]["document"]["path"])
     return {"outputs": HANDLERS[cap](params["inputs"]["document"]["path"],
                                      params.get("settings") or {}, params["output_dir"])}
 

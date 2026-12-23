@@ -33,8 +33,11 @@ def flatten(inp, s, out_dir):
 def decrypt(inp, s, out_dir):
     out = os.path.join(out_dir, "document.pdf")
     password = str(s.get("password", "secret"))
-    # AES-256 stores accented letters as UTF-8; older locks use one byte per letter
-    for spelling in dict.fromkeys((password.encode("utf-8"), password.encode("latin-1", "replace"))):
+    # Encode the supplied text losslessly for modern and legacy PDF readers.
+    spellings = [password.encode("utf-8")]
+    if not password.isascii() and all(ord(c) <= 255 for c in password):
+        spellings.append(password.encode("latin-1"))
+    for spelling in spellings:
         try:
             pdf = pikepdf.open(inp, password=spelling)
             break

@@ -62,6 +62,15 @@ class PdfcpuTests(unittest.TestCase):
         enc = self.invoke("document.pdf.encrypt@1", settings={"user_password": "pw1", "owner_password": "pw2"})
         self.assertTrue(enc["result"]["outputs"]["document"]["props"]["encrypted"])
 
+    def test_encryption_example_inside_a_comment_is_still_a_plain_pdf(self):
+        path = os.path.join(self.tmp, "example.pdf")
+        with open(SAMPLE_PDF, "rb") as f:
+            data = f.read().replace(b"startxref", b"% A PDF can contain /Encrypt << ... >>\nstartxref")
+        with open(path, "wb") as out:
+            out.write(data)
+        res = self.invoke("document.pdf.rotate@1", pdf_path=path, settings={"degrees": 90})
+        self.assertEqual(res["result"]["outputs"]["document"]["props"]["pages"], 2)
+
     def test_a_lock_in_the_trailer_is_not_mistaken_for_a_plain_pdf(self):
         locked = os.path.join(self.tmp, "locked.pdf")
         with open(SAMPLE_PDF, "rb") as f:
