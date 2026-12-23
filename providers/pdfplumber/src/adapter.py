@@ -6,6 +6,8 @@ import os
 import sys
 
 import pdfplumber
+from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfplumber.utils.exceptions import PdfminerException
 
 PROVIDER = "pdfplumber"
 
@@ -33,14 +35,32 @@ def _parse_pages(spec, total):
     return picked
 
 
+def _open(path):
+    try:
+        return pdfplumber.open(path)
+    except PdfminerException as exc:
+        if any(isinstance(arg, PDFPasswordIncorrect) for arg in exc.args):
+            raise ValueError("this PDF is password-protected. Run document.pdf.decrypt on it first") from exc
+        raise
+
+
+def _single_letters(page):
+    """Many PDFs make text bold by drawing it twice, slightly shifted. Read each letter once.
+
+    The shift is far smaller than the narrowest letter, so real double letters such as "ll" stay.
+    """
+    sizes = [max(char["width"], char["height"]) for char in page.chars if char["text"].strip()]
+    return page.dedupe_chars(tolerance=min(1, min(sizes) / 10)) if sizes else page
+
+
 def extract_tables(inp, s, out_dir):
     fmt = str(s.get("format", "json")).lower()
     tables_out = []
     total_rows = 0
-    with pdfplumber.open(inp) as pdf:
+    with _open(inp) as pdf:
         pages = _parse_pages(s.get("pages", ""), len(pdf.pages))
         for page_num in pages:
-            page = pdf.pages[page_num - 1]
+            page = _single_letters(pdf.pages[page_num - 1])
             extracted = page.extract_tables() or []
             for idx, rows in enumerate(extracted, start=1):
                 clean_rows = [["" if cell is None else str(cell).strip() for cell in row] for row in rows]
