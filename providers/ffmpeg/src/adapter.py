@@ -1000,6 +1000,7 @@ def video_timeline_split(inp, s, out_dir):
     try:
         pattern = os.path.join(stage, "clip_%04d.mp4")
         args = ["-i", inp, "-f", "segment", "-segment_time", f"{seg:.3f}", "-reset_timestamps", "1",
+                "-segment_time_delta", "0.001",  # rounding can put a cut just after its frame, which skips it
                 "-force_key_frames", f"expr:gte(t,n_forced*{seg:.3f})"]
         args += _video_encode_args("mp4") + [pattern]
         _run(args)
@@ -1584,7 +1585,8 @@ def video_frames_assemble(zip_path, s, out_dir):
     img_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
-            names = sorted((n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts)),
+            names = sorted((n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts)
+                            and zf.open(n).read(4) != b"\0\5\x16\7"),  # Finder data that macOS zips beside each picture
                            key=_natural_name_key)
             if not names:
                 raise ValueError("ZIP archive contains no image frames")

@@ -148,6 +148,27 @@ class FFmpegAdapterTests(unittest.TestCase):
                                 check=True, capture_output=True).stdout
         self.assertEqual([pixels[at] > 128 for at in range(0, len(pixels), 64 * 64)], [False, True, False, True])
 
+    def test_mac_zip_of_mixed_formats_skips_finder_data(self):
+        archive = os.path.join(self.tmp, "mac.zip")
+        with zipfile.ZipFile(archive, "w") as zf:
+            for name in ("1.png", "2.jpg"):
+                path = os.path.join(self.tmp, name)
+                subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", path],
+                               check=True, capture_output=True)
+                zf.write(path, f"shots/{name}")
+                zf.writestr(f"__MACOSX/shots/._{name}", b"\0\5\x16\7" + b"\0" * 116)
+        res = self.invoke("video.frames.assemble@1", "frames", archive, {"fps": 2})
+        self.assertEqual(res["result"]["outputs"]["video"]["props"]["duration"], 1.0)
+
+    def test_every_split_clip_has_the_length_asked_for(self):
+        for rate in ("24", "30", "30000/1001"):
+            with self.subTest(rate=rate):
+                clip = os.path.join(self.tmp, "steady.mp4")
+                subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"testsrc=s=64x64:r={rate}:d=3",
+                                "-pix_fmt", "yuv420p", clip], check=True, capture_output=True)
+                res = self.invoke("video.timeline.split@1", "video", clip, {"segment_seconds": 1})
+                self.assertEqual(res["result"]["outputs"]["archive"]["props"]["count"], 3)
+
     def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
         clip = os.path.join(self.tmp, "changing resolution.mp4")
         for width, background, flash in ((64, "black", "white"), (128, "black", "white"), (96, "white", "black")):
