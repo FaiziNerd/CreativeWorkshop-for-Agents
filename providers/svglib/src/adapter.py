@@ -2,6 +2,7 @@
 import importlib.metadata
 import json
 import os
+import re
 import sys
 import tempfile
 import unicodedata
@@ -82,10 +83,39 @@ def _size_to_content(drawing):
     drawing.width, drawing.height = width, height
 
 
+def _covers(mask, root):
+    """Design tools wrap whole pictures in a mask that is just a box around everything, which hides nothing."""
+    shapes = [el for el in mask.iter() if el is not mask and isinstance(el.tag, str)]
+    try:
+        x, y, w, h = map(float, (root.get("viewBox") or f"0 0 {root.get('width')} {root.get('height')}").replace(",", " ").split())
+        box, = shapes
+        left, top, width, height = (float(box.get(key, 0)) for key in ("x", "y", "width", "height"))
+    except ValueError:
+        return False
+    return (box.tag.endswith("}rect") and not box.get("transform") and not box.get("rx")
+            and left <= x and top <= y and left + width >= x + w and top + height >= y + h)
+
+
+def _require_supported(root):
+    """Patterns come out blank, masks show what they should hide, and arrowheads disappear, all without a warning."""
+    elements = [el for el in root.iter() if isinstance(el.tag, str)]
+    styles = [text for el in elements for text in (*el.attrib.values(), el.text if el.tag.endswith("}style") else "")]
+    used = set(re.findall(r"""url\(\s*["']?#([^)"']+)""", " ".join(text or "" for text in styles)))
+    kinds = {el.tag.rpartition("}")[2] for el in elements if el.get("id") in used
+             and not (el.tag.endswith("}mask") and _covers(el, root))}
+    if "marker" in kinds:
+        raise ValueError("line markers such as arrowheads would be missing from the PDF. "
+                         "Run vector.svg.normalize first to turn them into shapes")
+    if kinds & {"pattern", "mask"}:
+        raise ValueError(f"the PDF cannot show this SVG's {' and '.join(sorted(kinds & {'pattern', 'mask'}))} correctly. "
+                         "Use vector.render.raster for a picture instead")
+
+
 def convert_pdf(inp, s, out_dir):
     root = load_svg_file(inp)
     if root is None:
         raise ValueError("could not parse SVG file")
+    _require_supported(root)
     if root.get("viewBox"):
         # svglib has nothing to take a percentage of, so "100%" becomes 100px; let the viewBox set the size
         for name in ("width", "height"):
