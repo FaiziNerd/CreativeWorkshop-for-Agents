@@ -706,7 +706,7 @@ def _text_letters(text, style, own, parents, ids, canvas, fixed):
             if "%" in "".join(values):  # a share of the canvas, which the crop changes: write down today's place
                 fixed.setdefault(elem, {})[name] = " ".join(f"{size:.12g}" for size in placed[name])
         scopes, first = [*scopes, (placed, len(letters))], len(letters)
-        turned = any(_f(n) for scope in (elem, parents.get(elem)) if scope is not None for n in (scope.get("rotate") or "").split())
+        turned = any(_f(n) for scope in (elem, parents.get(elem)) if scope is not None for n in _NUM_RE.findall(scope.get("rotate") or ""))
 
         def add(run):
             preserve = keep or style["white-space"].startswith(("pre", "break"))

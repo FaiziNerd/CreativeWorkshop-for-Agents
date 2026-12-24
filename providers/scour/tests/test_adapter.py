@@ -456,6 +456,10 @@ class TestScourAdapter(unittest.TestCase):
                      '<text transform="translate(5 50) scale(3)">Wide</text>'):
             self.assertHolds(body, 5, 7, 107, 60, room=70)
 
+    def test_crop_keeps_comma_separated_letter_rotations(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><text x="50" y="70" font-size="40" rotate="{}">AW</text></svg>'
+        self.assertEqual(adapter._crop_svg(svg.format("0,90"), 0)[1], adapter._crop_svg(svg.format("0 90"), 0)[1])
+
     def test_crop_follows_the_parts_of_a_text(self):
         self.assertHolds('<text x="10" y="20">One<tspan x="10" dy="20">Second line</tspan> tail</text>', 10, 6, 110.1, 43, room=70)
         self.assertHolds('<text x="10 60 120" y="20 40 60">ABC</text>', 9, 6, 131, 63, room=12)
