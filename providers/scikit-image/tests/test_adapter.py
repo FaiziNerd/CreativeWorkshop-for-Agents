@@ -183,6 +183,18 @@ class ScikitImageTests(unittest.TestCase):
                   ["props"]["blur_score"] for hidden in ((0, 0, 0), (0, 0, 255), (255, 220, 0))}
         self.assertEqual(len(scores), 1)
 
+    def test_transparent_gap_has_no_colour_edge(self):
+        image = Image.new("RGBA", (100, 32))
+        image.paste("black", (0, 0, 10, 32))
+        image.paste("white", (90, 0, 100, 32))
+        path = os.path.join(self.tmp, "gap.png")
+        image.save(path)
+        for method in ("sobel", "canny"):
+            with self.subTest(method=method):
+                edges, = self.pictures(("image.filter.edge-detect@1", {"method": method}, path))
+                self.assertIsNone(edges.crop((20, 0, 80, 32)).getbbox())
+                self.assertIsNotNone(edges.crop((5, 0, 15, 32)).getbbox())
+
     def test_animations_and_pages_are_read_by_their_first_picture(self):
         with Image.open(IMG) as im:
             first = im.convert("RGB").resize((72, 48))

@@ -134,16 +134,22 @@ def filter_denoise(inp, s, out_dir):
 def filter_edge_detect(inp, s, out_dir):
     rgb, alpha = _load_rgb(inp)
     # A cutout has two kinds of edge: those between its colours, and its own outline.
-    layers = [color.rgb2gray(_spread(rgb, alpha))] + ([] if alpha is None else [alpha])
+    gray = color.rgb2gray(_spread(rgb, alpha))
     method = s.get("method", "canny")
     if method == "sobel":
-        edges = np.max([filters.sobel(layer) for layer in layers], axis=0)
+        edges = filters.sobel(gray)
+        if alpha is not None:
+            # Extended colours can meet in a transparent gap. Only the outline belongs there.
+            edges = np.maximum(edges * alpha, filters.sobel(alpha))
         mx = float(edges.max())
         if mx > 0:
             edges = edges / mx
     else:
         sigma = float(s.get("sigma", 1.5))
-        edges = np.any([feature.canny(layer, sigma=sigma) for layer in layers], axis=0).astype(np.float64)
+        edges = feature.canny(gray, sigma=sigma)
+        if alpha is not None:
+            edges = (edges & (alpha > 0)) | feature.canny(alpha, sigma=sigma)
+        edges = edges.astype(np.float64)
     return _save_png(edges, None, out_dir, name="edges")
 
 
