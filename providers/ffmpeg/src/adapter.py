@@ -1079,7 +1079,7 @@ def _utf8_subtitles(path, folder):
 
 
 CUE_CLOCK = r"((?:\d+:){0,2}\d+(?:[.,]\d+)?)"
-CUE_TIMES = re.compile(CUE_CLOCK + r"\s*-->\s*" + CUE_CLOCK)
+CUE_TIMES = re.compile(CUE_CLOCK + r"\s*-->\s*" + CUE_CLOCK + r"(?=\s|$)")
 CUE_TAG = re.compile(r"</?[a-zA-Z][^>]*>")      # <i> and <v Bob>, but not "I <3 you"
 CUE_STYLE = re.compile(r"\{\\[^}]*\}")          # {\an8}, which players obey and never show
 
@@ -1088,7 +1088,15 @@ def _parse_subtitles(path, keep_tags=False):
     """Cues as (start, end, text). A cue starts at its times, however the file separates it from the one before."""
     lines = [line.strip() for line in _read_subtitles(path).split("\n")]
     starts = []
+    in_note = False
     for i, line in enumerate(lines):
+        if not line:
+            in_note = False
+            continue
+        if (i == 0 or not lines[i - 1]) and re.match(r"NOTE(?:\s|$)", line):
+            in_note = True
+        if in_note:
+            continue
         if CUE_TIMES.match(line):
             starts.append(i)
         elif "-->" in line and line[0].isdigit():
@@ -1099,7 +1107,8 @@ def _parse_subtitles(path, keep_tags=False):
         body = lines[i + 1:following]
         if "" in body:
             body = body[:body.index("")]
-        elif following and body and body[-1].isdigit():     # no blank line: this is the number of the next cue
+        elif following and len(body) > 1 and body[-1].isdigit() and i and lines[i - 1].isdigit():
+            # Only discard a number between numbered cues. A number can itself be a caption.
             body.pop()
         body = [CUE_STYLE.sub("", line) for line in body]
         text = " ".join(line if keep_tags else CUE_TAG.sub("", line) for line in body).strip()

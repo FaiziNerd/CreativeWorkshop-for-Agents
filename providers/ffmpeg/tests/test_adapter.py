@@ -569,11 +569,14 @@ class FFmpegAdapterTests(unittest.TestCase):
             ("no numbers", f"{first}\nHello\n{second}\nWorld"),
             ("header right above", f"WEBVTT\n{first}\nHello\n\n{second}\nWorld\n"),
             ("times in a note", f"WEBVTT\n\nNOTE was {first}\nold\n\n{first}\nHello\n\n{second} align:start\nWorld\n"),
+            ("multiline note", f"WEBVTT\n\nNOTE\n{first}\nold\n\n{first}\nHello\n\n{second}\nWorld\n"),
         ):
             with self.subTest(name):
                 self.assertEqual(self.captions(text), want)
         self.assertEqual(self.captions(f"1\n{first}\n1984\n\n2\n{second}\n2 + 2\n"),
                          [[1.0, 2.0, "1984"], [3.0, 4.0, "2 + 2"]])       # numbers that are the caption stay
+
+        self.assertEqual(self.captions(f"{first}\n2026\n{second}\nWorld"), [[1.0, 2.0, "2026"], [3.0, 4.0, "World"]])
 
     def test_captions_lose_their_styling_but_not_their_words(self):
         for written, shown in (("{\\an8}Up <i>here</i>", "Up here"), ("I <3 you and 5 > 4", "I <3 you and 5 > 4"),
@@ -583,10 +586,11 @@ class FFmpegAdapterTests(unittest.TestCase):
 
     def test_a_broken_caption_time_is_named(self):
         path = os.path.join(self.tmp, "broken.srt")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("1\n00:00:01,000 -->\nHello\n")
-        res = self.run_with("video.subtitle.burn-in@1", {"video": self.video, "subtitle": path})
-        self.assertIn("could not read the caption times '00:00:01,000 -->'", res["error"]["message"])
+        for timing in ("00:00:01,000 -->", "00:00:01,000 --> 00:broken"):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"1\n{timing}\nHello\n")
+            res = self.run_with("video.subtitle.burn-in@1", {"video": self.video, "subtitle": path})
+            self.assertIn(f"could not read the caption times '{timing}'", res["error"]["message"])
 
     def test_ass_captions_can_be_burnt_in(self):
         blank, ass = os.path.join(self.tmp, "night.mp4"), os.path.join(self.tmp, "lines.ass")
