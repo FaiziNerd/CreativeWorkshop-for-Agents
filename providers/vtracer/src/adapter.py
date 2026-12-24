@@ -53,7 +53,9 @@ def _trace_black_and_white(source, target, config, folder):
         if "<path" in f.read():
             return
     # Light artwork, such as a white logo, cannot be seen on white: trace its shape.
-    cutout.getchannel("A").point(lambda a: 0 if a >= 128 else 255).convert("RGB").save(flat)
+    alpha = cutout.getchannel("A")
+    threshold = max(1, (alpha.getextrema()[1] + 1) // 2)
+    alpha.point(lambda a: 0 if a >= threshold else 255).convert("RGB").save(flat)
     vtracer.convert_file(flat, target, config)
 
 

@@ -45,7 +45,7 @@ class Adapter(unittest.TestCase):
     def test_black_and_white_ignores_colours_under_transparent_pixels(self):
         settings = {"palette": "black-and-white", "curves": "polygon", "ignore_specks": 4, "color_detail": 6}
         path, traced = os.path.join(self.tmp, "logo.png"), {}
-        for ink in ("black", "red", "white"):
+        for ink in ("black", "red", "white", (255, 255, 255, 80)):
             for hidden in ("black", "white"):
                 logo = Image.new("RGBA", (80, 80), hidden)
                 logo.putalpha(0)
