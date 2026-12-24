@@ -86,14 +86,30 @@ def _size_to_content(drawing):
 def _covers(mask, root):
     """Design tools wrap whole pictures in a mask that is just a box around everything, which hides nothing."""
     shapes = [el for el in mask.iter() if el is not mask and isinstance(el.tag, str)]
+    axes = ("x", "y", "width", "height")
+
+    def covers_canvas(element):
+        left, top, width, height = (float(element.get(key, 0)) for key in axes)
+        return left <= x and top <= y and left + width >= x + w and top + height >= y + h
+
     try:
         x, y, w, h = map(float, (root.get("viewBox") or f"0 0 {root.get('width')} {root.get('height')}").replace(",", " ").split())
         box, = shapes
-        left, top, width, height = (float(box.get(key, 0)) for key in ("x", "y", "width", "height"))
+        if not covers_canvas(box):
+            return False
+        if any(key in mask.attrib for key in axes):
+            if mask.get("maskUnits") != "userSpaceOnUse" or not covers_canvas(mask):
+                return False
     except ValueError:
         return False
-    return (box.tag.endswith("}rect") and not box.get("transform") and not box.get("rx")
-            and left <= x and top <= y and left + width >= x + w and top + height >= y + h)
+    # A full-size black rectangle hides everything in a luminance mask. Only a plain,
+    # opaque white rectangle with no further clipping can safely be ignored.
+    if (set(mask.attrib) - {"id", "maskUnits", "maskContentUnits", *axes}
+            or mask.get("maskContentUnits", "userSpaceOnUse") != "userSpaceOnUse"
+            or set(box.attrib) - {"id", "fill", *axes}
+            or any(isinstance(el.tag, str) and el.tag.endswith("}style") for el in root.iter())):
+        return False
+    return box.tag.endswith("}rect") and box.get("fill", "").strip().lower() in ("white", "#fff", "#ffffff")
 
 
 def _require_supported(root):

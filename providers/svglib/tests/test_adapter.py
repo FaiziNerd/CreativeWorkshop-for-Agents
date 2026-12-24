@@ -63,9 +63,14 @@ class SvglibTests(unittest.TestCase):
             ("pattern", ' width="5" height="5"', box, 'fill="url(#a)"', "vector.render.raster"),
             ("mask", "", '<circle r="5" fill="#fff"/>', 'mask="url(#a)"', "vector.render.raster"),
             ("mask", "", '<rect width="9" height="20" fill="#fff"/>', 'mask="url(#a)"', "vector.render.raster"),
+            ("mask", "", box.replace("#fff", "black"), 'mask="url(#a)"', "vector.render.raster"),
+            ("mask", "", box.replace("/>", ' opacity="0"/>'), 'mask="url(#a)"', "vector.render.raster"),
+            ("mask", ' width="50%"', box, 'mask="url(#a)"', "vector.render.raster"),
         ):
             message = self.convert_text(svg.format(tag, attrs, inside, use)).get("error", {}).get("message", "")
             self.assertIn(fix, message, (tag, use))
+        full = ' maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20"'
+        self.assertIn("result", self.convert_text(svg.format("mask", full, box, 'mask="url(#a)"')))
         for tag, inside, use in (("mask", box, 'mask="url(#a)"'), ("pattern", box, 'fill="red"'),
                                  ("clipPath", '<circle r="5"/>', 'clip-path="url(#a)"')):
             self.assertIn("result", self.convert_text(svg.format(tag, "", inside, use)), tag)
