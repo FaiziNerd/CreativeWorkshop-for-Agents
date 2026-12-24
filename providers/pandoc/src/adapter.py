@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from urllib.parse import quote
 
 PROVIDER = "pandoc"
@@ -28,7 +29,6 @@ TO_FORMAT = {
 
 PACKED = (".docx", ".odt", ".epub", ".rtf")     # documents that carry their pictures inside
 TEXT = (".md", ".markdown", ".html", ".htm", ".rst", ".tex", ".txt", ".org", ".csv")
-MEDIA = "cw-pictures"                           # where pictures are unpacked, and so how the text refers to them
 
 
 def _bin():
@@ -74,16 +74,16 @@ def _as_utf8(inp, folder):
     return copy
 
 
-def _embed_pictures(path, folder, fmt):
+def _embed_pictures(path, folder, fmt, media):
     """The result is a single file, so the pictures unpacked next to it have to move into the text."""
     with open(path, encoding="utf-8", newline="") as f:
         text = f.read()
-    if MEDIA + "/" not in text:
+    if media + "/" not in text:
         return
     if fmt == "tex":
         raise MissingResource("LaTeX cannot hold the pictures of this document",
                               "choose html, md, docx, odt, epub or rtf, or remove the pictures first")
-    pictures = [os.path.join(base, name) for base, _, names in os.walk(os.path.join(folder, MEDIA)) for name in names]
+    pictures = [os.path.join(base, name) for base, _, names in os.walk(os.path.join(folder, media)) for name in names]
     for full in sorted(pictures, key=len, reverse=True):    # so that image1 does not match inside image10
         ref = os.path.relpath(full, folder).replace(os.sep, "/")
         with open(full, "rb") as f:
@@ -91,7 +91,7 @@ def _embed_pictures(path, folder, fmt):
         uri = f"data:{mimetypes.guess_type(full)[0] or 'application/octet-stream'};base64,{data}"
         for spelling in {ref, quote(ref), html.escape(ref)}:
             text = text.replace(spelling, uri)
-    if MEDIA + "/" in text:
+    if media + "/" in text:
         raise MissingResource("conversion stopped because an image would be missing")
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
@@ -127,7 +127,9 @@ def convert_markup(inp, s, out_dir):
         args = [_bin(), "--sandbox", "--log", log, source, "-t", to_fmt, "-o", staged]
         unpack = fmt in ("html", "md", "rst", "tex") and source.lower().endswith(PACKED)
         if unpack:
-            args.append(f"--extract-media={MEDIA}")
+            # Only replace paths generated for this conversion, never literal paths in the author's text.
+            media = "cw-pictures-" + uuid.uuid4().hex
+            args.append(f"--extract-media={media}")
         if standalone or fmt in ("docx", "epub", "odt", "rtf"):
             args.append("--standalone")
         if fmt == "html":
@@ -136,7 +138,7 @@ def convert_markup(inp, s, out_dir):
         if fmt == "html" and "NoTitleElement" in events:
             _render([*args, "--metadata", "pagetitle=Document"], log)
         if unpack:
-            _embed_pictures(staged, tmp, fmt)
+            _embed_pictures(staged, tmp, fmt, media)
         os.replace(staged, out)
     return {"document": {"path": out, "format": fmt,
                          "props": {"format": fmt, "bytes": os.path.getsize(out)}}}

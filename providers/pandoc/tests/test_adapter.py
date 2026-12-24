@@ -170,6 +170,15 @@ class PandocTests(unittest.TestCase):
         packed = self.convert(SAMPLE_MD, "docx")["result"]["outputs"]["document"]["path"]
         self.assertIn("CreativeWorkshop Sample", self.text(packed, "tex"))
 
+    def test_literal_picture_paths_in_text_are_kept(self):
+        source = os.path.join(self.tmp, "note.md")
+        with open(source, "w", encoding="utf-8") as f:
+            f.write("Look in cw-pictures/media/image1.png for a copy.")
+        packed = self.convert(source, "docx")["result"]["outputs"]["document"]["path"]
+        for fmt in ("tex", "md", "html", "rst"):
+            with self.subTest(fmt=fmt):
+                self.assertIn("cw-pictures/media/image1.png", self.text(packed, fmt))
+
     def test_accents_and_quotes_survive_older_text_files(self):
         text = "\u201ccaf\u00e9\u201d \u2013 \u20ac5"
         for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
