@@ -111,8 +111,12 @@ def _probe_file_type(src):
 
 def _expected_digest(expected):
     """The checksum itself, also from "sha256:<digest>" or a line of a checksum file with the file's name."""
-    tokens = re.findall(r"(?<![0-9a-z])[0-9a-f]+(?![0-9a-z])", expected.lower())
-    return max((token for token in tokens if len(token) in LENGTHS), key=len, default=expected.strip().lower())
+    line = expected.strip().lower()
+    # In a checksum file the name may itself be a digest. Only read the checksum column.
+    match = re.fullmatch(r"([0-9a-f]+)(?:[ \t]+.*)?", line)
+    if not match:
+        match = re.fullmatch(r"[a-z0-9_-]+\s*(?:\(.*\)\s*=|:)\s*([0-9a-f]+)", line)
+    return match[1] if match and len(match[1]) in LENGTHS else line
 
 
 def _checksums(src, algorithm, expected):

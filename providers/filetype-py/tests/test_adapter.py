@@ -88,6 +88,12 @@ class TestFiletypePyAdapter(unittest.TestCase):
         self.assertFalse(adapter._checksums(self.png, "all", "not a checksum")["verified"])
         self.assertEqual(list(adapter._checksums(self.png, "md5", "")["checksums"]), ["md5"])
 
+    def test_filename_is_not_a_checksum(self):
+        with open(self.png, "rb") as f:
+            name = hashlib.sha256(f.read()).hexdigest() + ".png"
+        for line in (f"{'0' * 32} *{name}", f"MD5 ({name}) = {'0' * 32}"):
+            self.assertFalse(adapter._checksums(self.png, "all", line)["verified"])
+
     def test_probe_and_checksum(self):
         out_dir = os.path.join(self.tmp.name, "out")
         os.makedirs(out_dir)
