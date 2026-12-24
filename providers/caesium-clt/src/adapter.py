@@ -172,7 +172,7 @@ def _run_compress(inp, args, out_dir, max_size=0):
         source = f.read()
     if source[:4] in (b"II*\0", b"MM\0*"):
         raise Unsupported("TIFF pictures cannot be compressed here")
-    if b"acTL" in source[:4096] and any(name == b"acTL" for name, _ in _chunks(source)):
+    if b"acTL" in source and any(name == b"acTL" for name, _ in _chunks(source)):
         # Lossy PNG compression only knows still pictures and would keep nothing but the first frame.
         args = ["--lossless"] + [arg for arg in args if arg in ("--exif", "--keep-orientation")]
     stage = os.path.join(out_dir, "_stage")

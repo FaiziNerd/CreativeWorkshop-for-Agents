@@ -229,6 +229,13 @@ class CaesiumTests(unittest.TestCase):
                 self.assertEqual(times, [100, 200, 300, 400])
                 self.assertEqual(self.compress(png, capability, {}).count(b"fcTL"), 4)
 
+    def test_animation_after_a_long_png_comment(self):
+        png = base64.b64decode(MOVING_PNG)
+        text = b"tEXtComment\0" + b"a" * 5000
+        chunk = struct.pack(">I", len(text) - 4) + text + struct.pack(">I", zlib.crc32(text))
+        path = self.save("commented.png", png[:33] + chunk + png[33:])
+        self.assertEqual(self.compress(path, "image.compress.lossy@1", {}).count(b"fcTL"), 4)
+
     def test_print_size_survives(self):
         def chunk(name, data):
             return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
