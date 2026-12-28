@@ -32,6 +32,7 @@ from PIL import (
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from image_inputs import _open, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
+from halftone import halftone  # noqa: E402
 
 PROVIDER = "pillow"
 
@@ -1558,6 +1559,7 @@ IMAGE_TO_IMAGE = {
     "image.filter.pixelate": pixelate,
     "image.filter.vignette": vignette,
     "image.color.convert-profile": convert_profile,
+    "image.effects.halftone": lambda image, s: halftone(_to_rgb(image), s, _parse_color),
     "image.composite.border": border,
     "image.composite.blend": composite_blend,
     "image.composite.grid": composite_grid,

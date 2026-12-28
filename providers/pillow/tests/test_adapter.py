@@ -15,7 +15,7 @@ import unittest
 import zipfile
 import zlib
 
-from PIL import Image, ImageCms, ImageDraw, ImageEnhance, ImageOps
+from PIL import Image, ImageCms, ImageDraw, ImageEnhance, ImageOps, ImageStat
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -1748,6 +1748,54 @@ class Adapter(unittest.TestCase):
             with open(path, "rb") as f:
                 results.append(f.read())
         self.assertEqual(results[0], results[1])
+
+    def halftone(self, image, **settings):
+        reply = self.invoke("image.effects.halftone@1", settings, self.png("photo.png", image))
+        return _open_copy(reply["result"]["outputs"]["image"]["path"]) if "result" in reply else reply["error"]["message"]
+
+    def test_halftone_keeps_the_brightness_with_ink_and_paper_alone(self):
+        for shape in ("dot", "line", "square"):
+            for tone in (20, 90, 128, 190, 245):
+                with self.subTest(shape=shape, tone=tone):
+                    out = self.halftone(Image.new("L", (240, 200), tone), shape=shape, size=10, angle=30)
+                    self.assertEqual(out.size, (240, 200))
+                    self.assertAlmostEqual(ImageStat.Stat(out.convert("L")).mean[0], tone, delta=5)
+                    # The edges of dots are soft; everything else is ink or paper.
+                    clear = sum(n for n, value in out.convert("L").getcolors() if value < 8 or value > 247)
+                    self.assertGreater(clear, 0.6 * 240 * 200)
+        for tone, plain in ((0, 0), (255, 255)):
+            self.assertEqual(self.halftone(Image.new("L", (60, 60), tone), size=8).convert("L").getextrema(), (plain, plain))
+
+    def test_halftone_in_colour_prints_the_same_colours(self):
+        for wanted in ((220, 60, 40), (40, 120, 200), (240, 200, 90), (110, 110, 110)):
+            with self.subTest(color=wanted):
+                mean = ImageStat.Stat(self.halftone(Image.new("RGB", (240, 240), wanted), style="color", size=8)).mean
+                self.assertLess(max(abs(a - b) for a, b in zip(mean, wanted)), 60)       # real inks are not pure
+                order = sorted(range(3), key=lambda i: wanted[i])
+                if wanted[0] != wanted[1]:
+                    self.assertEqual(sorted(range(3), key=lambda i: mean[i]), order)
+
+    def test_halftone_follows_the_picture(self):
+        ramp = Image.linear_gradient("L").resize((256, 256))          # dark at the top
+        out = self.halftone(ramp, size=8).convert("L")
+        rows = [ImageStat.Stat(out.crop((0, y, 256, y + 64))).mean[0] for y in range(0, 256, 64)]
+        self.assertEqual(rows, sorted(rows))
+        turned = self.halftone(ramp, size=8, invert=True).convert("L")
+        self.assertGreater(ImageStat.Stat(turned.crop((0, 0, 256, 64))).mean[0], 0)
+        self.assertLess(ImageStat.Stat(turned.crop((0, 192, 256, 256))).mean[0], rows[0] + 40)
+
+    def test_halftone_colours_and_transparency(self):
+        out = self.halftone(Image.new("L", (120, 120), 128), size=12, ink="#c8102e", paper="#fff4e0")
+        colours = {colour for _, colour in sorted(out.getcolors(99999), reverse=True)[:2]}
+        self.assertEqual(colours, {(200, 16, 46), (255, 244, 224)})
+        shirt = self.halftone(Image.new("L", (120, 120), 128), size=12, ink="#c8102e", paper="transparent")
+        self.assertEqual({p[:3] for _, p in shirt.getcolors(99999)}, {(200, 16, 46)})
+        self.assertEqual(shirt.getchannel("A").getextrema(), (0, 255))
+        cutout = Image.new("RGBA", (120, 60), (0, 0, 0, 255))
+        cutout.paste((0, 0, 0, 0), (60, 0, 120, 60))
+        kept = self.halftone(cutout, size=6)
+        self.assertEqual((kept.getpixel((90, 30))[3], kept.getpixel((20, 30))), (0, (0, 0, 0, 255)))
+        self.assertIn("larger than the picture", self.halftone(Image.new("L", (40, 30)), size=90))
 
 
 if __name__ == "__main__":
