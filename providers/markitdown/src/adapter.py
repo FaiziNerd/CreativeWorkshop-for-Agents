@@ -17,6 +17,7 @@ from openpyxl.styles.numbers import STRIP_RE
 from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 _MD = None
+csv.field_size_limit(2 ** 31 - 1)       # a cell can hold a whole article
 
 
 def _converter():

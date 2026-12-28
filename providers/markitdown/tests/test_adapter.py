@@ -246,6 +246,14 @@ class TestMarkitdownAdapter(unittest.TestCase):
                 self.assertIn("| Tea | 2,00 |", adapter._extract_markdown(path))
                 self.assertEqual(adapter._load_tabular(self.convert(path, "xlsx"))[1], want)
 
+    def test_a_csv_cell_can_hold_a_long_text(self):
+        article = "word " * 40000
+        path = self.csv(f'title,body\nA,"{article}"\n')
+        self.assertEqual(json.loads(self.text(path, "json"))["rows"], [{"title": "A", "body": article}])
+        self.assertIn(article, adapter._extract_markdown(path))
+        with self.assertRaisesRegex(ValueError, "Cell B2 exceeds the XLSX limit"):
+            self.convert(path, "xlsx")
+
     def test_other_separators_inside_the_text_do_not_split_it(self):
         for data, want in (
             ("a,b\nx;y,1\nz,2\n", [["a", "b"], ["x;y", "1"], ["z", "2"]]),
