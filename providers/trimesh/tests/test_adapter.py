@@ -1,4 +1,5 @@
 """Provider tests for trimesh adapter."""
+import io
 import json
 import os
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 import numpy as np
 import trimesh
@@ -656,6 +658,106 @@ class TrimeshTests(unittest.TestCase):
         self.assertGreater(problems["gaps"]["open_edges"], 0)
         self.assertIsNone(report["walls"])
         self.assertNotIn("volume_cm3", report)
+
+    def pieces(self, model, **settings):
+        path = model
+        if not isinstance(model, str):
+            path = os.path.join(self.tmp, "kit.stl")
+            model.export(path)
+        reply = self.invoke("3d.mesh.split-parts@1", settings, path)
+        if "error" in reply:
+            return reply["error"]["message"], None, None
+        out = reply["result"]["outputs"]["archive"]
+        with zipfile.ZipFile(out["path"]) as z:
+            parts = {name: trimesh.load(io.BytesIO(z.read(name)), file_type=name.rsplit(".")[-1], force="mesh")
+                     for name in z.namelist() if name != "manifest.json"}
+            return parts, json.loads(z.read("manifest.json")), out["props"]
+
+    @staticmethod
+    def kit(*shapes):
+        return trimesh.util.concatenate([shape.copy().apply_translation(at) for shape, at in shapes])
+
+    def test_each_loose_piece_becomes_a_file_in_its_place(self):
+        kit = self.kit((trimesh.creation.box((2, 2, 2)), (10, 0, 5)), (trimesh.creation.box((6, 4, 2)), (0, 0, 1)),
+                       (trimesh.creation.icosphere(radius=0.5), (0, 9, 0)))
+        parts, listed, props = self.pieces(kit)
+        self.assertEqual(list(parts), ["part-01.stl", "part-02.stl", "part-03.stl"])
+        self.assertEqual([row["size"] for row in listed["parts"]][:2], [[6, 4, 2], [2, 2, 2]])
+        self.assertEqual(listed["parts"][1]["center"], [10, 0, 5])
+        self.assertTrue(all(row["closed"] for row in listed["parts"]))
+        np.testing.assert_allclose(parts["part-02.stl"].bounds, [[9, -1, 4], [11, 1, 6]])
+        self.assertAlmostEqual(sum(part.volume for part in parts.values()), kit.volume, places=4)
+        self.assertEqual((props["count"], props["left_out"]), (3, 0))
+
+    def test_ground_centres_pieces_on_the_floor(self):
+        kit = self.kit((trimesh.creation.box((2, 2, 2)), (10, 3, 5)), (trimesh.creation.box((6, 4, 2)), (0, 0, 1)))
+        for fmt, bounds in (("stl", [[-1, -1, 0], [1, 1, 2]]), ("glb", [[-1, 0, -1], [1, 2, 1]])):
+            with self.subTest(format=fmt):
+                parts, _, _ = self.pieces(kit, place="ground", format=fmt)
+                np.testing.assert_allclose(parts[f"part-02.{fmt}"].bounds, bounds, atol=1e-6)
+
+    def test_a_hollow_stays_with_its_piece(self):
+        hollow = trimesh.creation.box((3, 3, 3))
+        hollow.invert()
+        loose_ball = trimesh.creation.icosphere(radius=0.5)       # rattles inside the hollow
+        for turned in (False, True):
+            with self.subTest(inside_out=turned):
+                rattle = self.kit((trimesh.creation.box((4, 4, 4)), (0, 0, 0)), (hollow, (0, 0, 0)), (loose_ball, (0, 0, 0)))
+                if turned:
+                    rattle.invert()
+                parts, listed, _ = self.pieces(rattle)
+                self.assertEqual([row["faces"] for row in listed["parts"]], [24, len(loose_ball.faces)])
+                self.assertAlmostEqual(abs(parts["part-01.stl"].volume), 64 - 27, places=4)
+
+    def test_crumbs_are_left_out_and_counted(self):
+        crumbs = [(trimesh.creation.box((0.01, 0.01, 0.01)), (5 + n, 0, 0)) for n in range(4)]
+        scan = self.kit((trimesh.creation.box((4, 4, 4)), (0, 0, 0)), *crumbs)
+        self.assertEqual({k: v for k, v in self.pieces(scan)[2].items() if k != "bytes"}, {"count": 1, "left_out": 4})
+        self.assertEqual(self.pieces(scan, smallest=0)[2]["count"], 5)
+
+    def test_colours_and_pictures_stay_on_the_pieces(self):
+        parts, _, _ = self.pieces(self.textured(), format="glb")
+        self.assertEqual(list(parts), ["part-01.glb"])        # texture seams are not gaps
+        picture = parts["part-01.glb"].visual.material.baseColorTexture
+        self.assertEqual(picture.convert("RGB").getpixel((4, 4)), (255, 0, 0))
+
+
+    def test_split_keeps_the_shell_with_its_own_hollow_even_beside_a_larger_inverted_part(self):
+        shell = trimesh.creation.box((4, 4, 4))
+        inner = trimesh.creation.box((3, 3, 3))
+        inner.invert()
+        other = trimesh.creation.box((10, 10, 10))
+        other.invert()
+        kit = self.kit((shell, (0, 0, 0)), (inner, (0, 0, 0)), (other, (12, 0, 0)))
+        parts, listed, _ = self.pieces(kit)
+        self.assertEqual([row["faces"] for row in listed["parts"]], [12, 24])
+        self.assertAlmostEqual(parts["part-02.stl"].volume, 37)
+
+    def test_split_does_not_swallow_an_overlapping_or_open_part(self):
+        shell = trimesh.creation.box((4, 4, 4))
+        overlap = trimesh.creation.box()
+        overlap.invert()
+        flap = trimesh.Trimesh(vertices=[[0, 0, 1], [0, 1, 1], [1, 0, 1]], faces=[[0, 1, 2]])
+        for extra, at in [(overlap, (1.75, 0, 0)), (flap, (0, 0, 0))]:
+            with self.subTest(at=at):
+                kit = self.kit((shell, (0, 0, 0)), (extra, at))
+                _, _, props = self.pieces(kit)
+                self.assertEqual(props["count"], 2)
+
+    def test_split_3mf_archive_is_reproducible(self):
+        def archive():
+            info = self.invoke("3d.mesh.split-parts@1", {"format": "3mf"})["result"]["outputs"]["archive"]
+            with open(info["path"], "rb") as stream:
+                return stream.read()
+        self.assertEqual(archive(), archive())
+
+    def test_split_validates_settings_and_limits_outputs(self):
+        for key, value in [("format", "off"), ("place", "side"), ("smallest", 101), ("smallest", -1)]:
+            with self.subTest(key=key):
+                reply = self.invoke("3d.mesh.split-parts@1", {key: value})
+                self.assertIn(key, reply["error"]["message"])
+        parts = [(trimesh.creation.box(), (2 * n, 0, 0)) for n in range(501)]
+        self.assertIn("500", self.pieces(self.kit(*parts))[0])
 
 
 class SlicesTests(unittest.TestCase):

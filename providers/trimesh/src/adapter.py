@@ -10,6 +10,7 @@ import numpy as np
 import trimesh
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import loose_parts  # noqa: E402
 import printability  # noqa: E402
 import relief  # noqa: E402
 import slices  # noqa: E402
@@ -518,6 +519,13 @@ def analyze_printability(inp, s, out_dir):
         "ready": report["ready"], "problems": len(report["problems"]), "size_mm": report["size_mm"]}}}
 
 
+def mesh_split_parts(inp, s, out_dir):
+    mesh = _load_mesh(inp)
+    out = os.path.join(out_dir, "parts.zip")
+    props = loose_parts.write(mesh, _welded(mesh), s, out, _export_mesh)
+    return {"archive": {"path": out, "format": "zip", "props": props}}
+
+
 HANDLERS = {
     "3d.analyze.inspect": analyze_inspect,
     "3d.analyze.measure": analyze_measure,
@@ -527,6 +535,7 @@ HANDLERS = {
     "3d.mesh.boolean": mesh_boolean,
     "3d.mesh.decimate": mesh_decimate,
     "3d.mesh.repair": mesh_repair,
+    "3d.mesh.split-parts": mesh_split_parts,
     "3d.mesh.transform": mesh_transform,
     "image.convert.relief": image_convert_relief,
 }

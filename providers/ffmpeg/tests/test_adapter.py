@@ -3110,8 +3110,9 @@ class ColorLookTests(unittest.TestCase):
         with open(lut, "w", encoding="utf-8") as f:
             f.write(cube_text)
         out = os.path.join(self.tmp, name + ".mp4")
-        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", video, "-vf", f"lut3d=file={lut}",
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", out], check=True, capture_output=True)
+        # Keep the drive letter and other filter syntax in the directory out of the filtergraph.
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", video, "-vf", f"lut3d=file={os.path.basename(lut)}",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", out], cwd=self.tmp, check=True, capture_output=True)
         return out
 
     def distance(self, a, b):
