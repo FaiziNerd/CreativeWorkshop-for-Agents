@@ -10,6 +10,7 @@ import numpy as np
 import trimesh
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import printability  # noqa: E402
 import relief  # noqa: E402
 import slices  # noqa: E402
 
@@ -505,9 +506,22 @@ def image_convert_relief(inp, s, out_dir):
     return made
 
 
+def analyze_printability(inp, s, out_dir):
+    up = str(s.get("up", "auto"))
+    if up == "auto":        # printing formats stand on z, animation formats on y
+        up = "z" if os.path.splitext(inp)[1].lower() in (".stl", ".3mf", ".ply") else "y"
+    report = printability.check(_welded(_load_mesh(inp)), "xyz".index(up), s)
+    out = os.path.join(out_dir, "printability.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    return {"report": {"path": out, "format": "json", "props": {
+        "ready": report["ready"], "problems": len(report["problems"]), "size_mm": report["size_mm"]}}}
+
+
 HANDLERS = {
     "3d.analyze.inspect": analyze_inspect,
     "3d.analyze.measure": analyze_measure,
+    "3d.analyze.printability": analyze_printability,
     "3d.format.convert": format_convert,
     "3d.format.slices": format_slices,
     "3d.mesh.boolean": mesh_boolean,

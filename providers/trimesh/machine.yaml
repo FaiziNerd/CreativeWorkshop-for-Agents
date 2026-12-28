@@ -29,6 +29,7 @@ fusable: false
 bindings:
   - 3d.analyze.inspect@1
   - 3d.analyze.measure@1
+  - 3d.analyze.printability@1
   - 3d.format.convert@1
   - 3d.format.slices@1
   - 3d.mesh.boolean@1
@@ -37,7 +38,7 @@ bindings:
   - 3d.mesh.transform@1
   - image.convert.relief@1
 
-version: 0.4.0
+version: 0.5.0
 status: experimental
 license: Apache-2.0
 maintainers: []

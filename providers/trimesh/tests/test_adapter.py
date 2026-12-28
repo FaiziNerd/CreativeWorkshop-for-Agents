@@ -596,6 +596,67 @@ class TrimeshTests(unittest.TestCase):
         self.assertIn("three numbers", self.combine(box, big, move="1,2"))
         self.assertFalse(self.combine(box, box, operation="cut", move="5,0,0")["props"]["models_touch"])
 
+    def checked(self, shape, **settings):
+        path = os.path.join(self.tmp, "model.stl")
+        shape.export(path)
+        reply = self.invoke("3d.analyze.printability@1", settings, path)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        with open(reply["result"]["outputs"]["report"]["path"], encoding="utf-8") as f:
+            report = json.load(f)
+        return report, {problem["kind"]: problem for problem in report["problems"]}
+
+    def test_a_simple_block_is_ready(self):
+        report, problems = self.checked(trimesh.creation.box((40, 30, 20)))
+        self.assertEqual((report["ready"], problems), (True, {}))
+        self.assertEqual((report["size_mm"], report["base_mm2"], report["overhang_mm2"]), ([40, 30, 20], 1200, 0))
+        self.assertEqual((report["volume_cm3"], report["solid_weight_g"]), (24, 29.76))
+        self.assertAlmostEqual(report["walls"]["thinnest_mm"], 20, places=2)
+
+    def test_a_table_top_hangs_over_and_a_steep_cone_does_not(self):
+        table = trimesh.creation.box((60, 60, 4)).apply_translation((0, 0, 32))
+        leg = trimesh.creation.box((20, 20, 30.5)).apply_translation((0, 0, 15.25))
+        report, problems = self.checked(trimesh.boolean.union([table, leg], engine="manifold"))
+        self.assertAlmostEqual(problems["overhang"]["area_mm2"], 60 * 60 - 20 * 20, delta=1)
+        self.assertAlmostEqual(problems["overhang"]["from_height_mm"], 30, delta=0.01)
+        self.assertTrue(report["ready"])            # supports solve it
+        for radius, hangs in ((15, False), (45, True)):       # 27 and 56 degrees over 30 mm of height
+            cone = trimesh.creation.cone(radius=radius, height=30, sections=64)
+            cone.apply_transform(trimesh.transformations.rotation_matrix(np.pi, (1, 0, 0)))
+            with self.subTest(radius=radius):
+                kinds = self.checked(cone)[1]
+                self.assertEqual("overhang" in kinds, hangs)
+                self.assertIn("small-base", kinds)
+
+    def test_thin_walls_are_measured(self):
+        outside, inside = trimesh.creation.box((40, 40, 40)), trimesh.creation.box((39, 39, 60))
+        inside.apply_translation((0, 0, 12))
+        cup = trimesh.boolean.difference([outside, inside], engine="manifold")
+        report, problems = self.checked(cup)
+        self.assertAlmostEqual(report["walls"]["thinnest_mm"], 0.5, places=2)
+        self.assertGreater(report["walls"]["thin_share"], 0.5)
+        self.assertIn("thin-walls", problems)
+        self.assertNotIn("thin-walls", self.checked(cup, thinnest_wall=0.4)[1])
+        self.assertNotIn("thin-walls", self.checked(cup, height=80)[1])       # twice as large, walls of 1 mm
+
+    def test_size_and_unit(self):
+        beam = trimesh.creation.box((210, 300, 20))
+        _, problems = self.checked(beam)
+        self.assertEqual(problems["too-large"]["fits_at_percent"], 73)
+        self.assertFalse(self.checked(beam)[0]["ready"])
+        self.assertTrue(self.checked(beam, bed="310 x 220 x 100")[0]["ready"])       # fits when it is turned
+        self.assertIn("tiny", self.checked(trimesh.creation.box((0.04, 0.03, 0.02)))[1])
+        self.assertIn("220x220x250", self.checked(beam, bed="big")[0])
+
+    def test_gaps_stop_the_print(self):
+        box = trimesh.creation.box((40, 30, 20))
+        box.update_faces(np.arange(len(box.faces)) > 1)
+        report, problems = self.checked(box)
+        self.assertFalse(report["ready"])
+        self.assertGreater(problems["gaps"]["open_edges"], 0)
+        self.assertIsNone(report["walls"])
+        self.assertNotIn("volume_cm3", report)
+
 
 class SlicesTests(unittest.TestCase):
     def setUp(self):
