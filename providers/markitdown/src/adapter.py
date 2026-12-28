@@ -126,6 +126,20 @@ def _xlsx_to_markdown(path):
         wb.close()
 
 
+def _markdown_text(path):
+    """Markdown is mostly UTF-8, but Notepad and older editors also save UTF-16 and Windows-1252."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = data.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")
+    return re.sub(r"\r\n?", "\n", text)
+
+
 def _csv_text(path):
     with open(path, "rb") as f:
         data = f.read()
@@ -179,8 +193,7 @@ def _extract_markdown(src):
     if ext == "xlsx":
         return _xlsx_to_markdown(src)
     if ext in ("md", "markdown"):
-        with open(src, encoding="utf-8", errors="replace") as f:
-            return f.read()
+        return _markdown_text(src)
     if ext == "csv":
         _, rows = _load_tabular(src)
         return _rows_to_markdown(rows) + "\n"

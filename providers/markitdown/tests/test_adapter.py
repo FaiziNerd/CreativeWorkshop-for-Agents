@@ -122,6 +122,15 @@ class TestMarkitdownAdapter(unittest.TestCase):
         self.assertEqual(rows, [["Name", "Cost"], ["Banner", 25], ["Icon", 5]])
         self.assertIn("| Banner | 25 |", adapter._extract_markdown(path))
 
+    def test_markdown_keeps_its_letters_in_any_encoding(self):
+        text = "# Caf\u00e9 \u2013 men\u00fc\n"
+        path = os.path.join(self.tmp.name, "menu.md")
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
+            with self.subTest(encoding):
+                with open(path, "wb") as f:
+                    f.write(text.replace("\n", "\r\n").encode(encoding))
+                self.assertEqual(adapter._extract_markdown(path), text)
+
     def test_tabular_conversion_does_not_change_or_drop_cells(self):
         path = os.path.join(self.tmp.name, "table.csv")
         with open(path, "w", encoding="utf-8") as f:
