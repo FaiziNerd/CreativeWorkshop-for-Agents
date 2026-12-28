@@ -5,9 +5,9 @@ The single org-wide scoring and labeling guide for all `imagine-art` repositorie
 ## Applying the [daily pull request limit](../CONTRIBUTING.md#daily-pull-request-limit)
 
 Count each contributor's PRs in this repository by the time they opened them, in UTC.
-Updates to an existing PR don't count. The first 10 follow the usual scoring rules.
+Updates to an existing PR don't count. The first five follow the usual scoring rules.
 
-From the 11th PR that day, review and test each change before grouping accepted work
+From the sixth PR that day, review and test each change before grouping accepted work
 in a separate batch. Link the source PRs, preserve the original commits where possible,
 and verify contributor credits after merging.
 

@@ -6,16 +6,16 @@ exactly what to touch, and what to leave alone.
 
 ## Daily pull request limit
 
-CreativeWorkshop has a limit of **10 new pull requests per person per day**.
-The count resets at **00:00 UTC**. Updates to an existing PR don't count.
+Open **at most 5 new pull requests per person per day** in CreativeWorkshop. The count
+resets at **00:00 UTC**. You can keep pushing fixes to an existing PR without using
+another slot.
 
-On a busy day, **5–10 focused PRs** are plenty. There's no minimum. Keep related
-changes in one PR so reviewers can test them together. Once you've opened 10 PRs,
-please wait until the next UTC day.
+Keep related changes together so reviewers can test them as a whole. If you've already
+opened five PRs today, please wait until tomorrow to submit more.
 
-Your first 10 PRs follow the usual scoring rules. From your 11th PR onward that day,
-we merge accepted changes in a batch. **Those extra PRs and the batch earn zero
-OSS Hub points.** We still credit everyone whose work we use.
+We batch any changes we accept from your sixth PR onward that day.
+**Those extra PRs and the batch earn zero OSS Hub points.** We still credit everyone
+whose work we use. Your first five PRs follow the usual scoring rules.
 
 ## The map
 
