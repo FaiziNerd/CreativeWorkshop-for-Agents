@@ -2,12 +2,23 @@
 import importlib.metadata
 import json
 import os
+import re
 import sys
+import unicodedata
 
 import barcode
 from barcode.writer import SVGWriter
 
 PROVIDER = "python-barcode"
+
+
+PRODUCT_CODES = ("ean13", "ean8", "upca")
+
+
+def _digits(text):
+    """Product codes are printed with spaces or hyphens, as in ISBN 978-3-16-148410-0, and typed on any keyboard."""
+    text = re.sub(r"[\s\u2010-\u2015-]", "", text)
+    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
 
 
 def generate_barcode(inp, s, out_dir):
@@ -17,6 +28,8 @@ def generate_barcode(inp, s, out_dir):
     if not code_text:
         raise ValueError("barcode text input is empty")
     symbology = str(s.get("symbology", "code128")).lower()
+    if symbology in PRODUCT_CODES:
+        code_text = _digits(code_text)
     cls = barcode.get_barcode_class(symbology)
     # Code 39 has no mandatory check character, and scanners read one as part of the data
     extra = {"add_checksum": False} if symbology == "code39" else {}
@@ -26,7 +39,7 @@ def generate_barcode(inp, s, out_dir):
         "foreground": str(s.get("foreground", "#000000")),
         "background": str(s.get("background", "#ffffff")),
     }
-    if symbology in ("ean13", "ean8", "upca") and len(code_text) > instance.digits:
+    if symbology in PRODUCT_CODES and len(code_text) > instance.digits:
         # the library drops the check digit and anything after it, then computes its own
         expected = instance.get_fullcode()
         if code_text != expected:

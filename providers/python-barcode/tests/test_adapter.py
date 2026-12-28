@@ -67,6 +67,21 @@ class BarcodeTests(unittest.TestCase):
             for text in (good, good[:-1]):
                 self.assertEqual(self.invoke(text, symbology)["result"]["outputs"]["vector"]["props"]["code"], good)
 
+    def test_product_codes_can_be_written_the_way_they_are_printed(self):
+        def drawn(text, symbology):
+            vector = self.invoke(text, symbology)["result"]["outputs"]["vector"]
+            with open(vector["path"], encoding="utf-8") as f:
+                return vector["props"]["code"], f.read()
+
+        plain = drawn("9783161484100", "ean13")
+        for text in ("978-3-16-148410-0", "978 3 16 148410 0", "978\u20133\u201316\u2013148410\u20130",
+                     "\u0669\u0667\u0668\u0663\u0661\u0666\u0661\u0664\u0668\u0664\u0661\u0660\u0660"):
+            with self.subTest(text=text):
+                self.assertEqual(drawn(text, "ean13"), plain)
+        self.assertEqual(drawn("0 36000 29145 2", "upca")[0], "036000291452")
+        self.assertIn("expected '9783161484100'", self.invoke("978-3-16-148410-5", "ean13")["error"]["message"])
+        self.assertEqual(drawn("A-1 B", "code39")[0], "A-1 B")      # here they are part of the code
+
     def test_normal_code_still_produces_svg(self):
         vec = self.invoke("SKU-12345\n")["result"]["outputs"]["vector"]
         with open(vec["path"], encoding="utf-8") as f:
