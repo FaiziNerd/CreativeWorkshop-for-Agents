@@ -47,6 +47,7 @@ CAPABILITY_FIXTURES = {
     "document.pdf.bookmarks": os.path.join(ROOT, "conformance", "fixtures", "document", "headings.pdf"),
     "animation.sprite.unpack": os.path.join(ROOT, "conformance", "fixtures", "image", "sprites.png"),
     "document.scan.cleanup": os.path.join(ROOT, "conformance", "fixtures", "document", "scan.pdf"),
+    "vector.svg.sprite": os.path.join(ROOT, "conformance", "fixtures", "archive", "icons.zip"),
     "vector.convert.icon-font": os.path.join(ROOT, "conformance", "fixtures", "archive", "icons.zip"),
     "image.layers.to-psd": os.path.join(ROOT, "conformance", "fixtures", "layered", "character.ai"),
     "audio.restore.enhance-speech": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac"),

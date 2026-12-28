@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -997,6 +998,85 @@ class TestScourAdapter(unittest.TestCase):
         })
         props = result["outputs"]["properties"]["props"]
         self.assertEqual((props["width"], props["elements"], props["colors"]), ("200", 2, 2))
+
+
+class SpriteTests(unittest.TestCase):
+    NS = "{http://www.w3.org/2000/svg}"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def sprite(self, files, **settings):
+        path = os.path.join(self.tmp.name, "icons.zip")
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, body in files.items():
+                archive.writestr(name, body if body.startswith("<") else self.icon(body))
+        out = adapter.invoke({"capability": "vector.svg.sprite@1", "inputs": {"icons": {"path": path}},
+                              "settings": settings, "output_dir": self.tmp.name})["outputs"]
+        with open(out["preview"]["path"], encoding="utf-8") as f:
+            self.page = f.read()
+        self.names = out["vector"]["props"]["names"]
+        return {symbol.get("id"): symbol for symbol in ET.parse(out["vector"]["path"]).getroot()}
+
+    @staticmethod
+    def icon(d, extra=""):
+        return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" {extra}><path d="{d}"/></svg>'
+
+    def test_every_icon_is_a_symbol_with_its_name_and_size(self):
+        found = self.sprite({"Arrow Left.svg": "M1 1h5", "nav/home.svg": "M2 2h5", "old/home.svg": "M3 3h5",
+                             "24.svg": "M4 4h5", "readme.txt": "<b>", "__MACOSX/._home.svg": "<b>",
+                             "sized.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="16px" height="8"><path d="M0 0"/></svg>'})
+        self.assertEqual(sorted(found), ["arrow-left", "icon-24", "nav-home", "old-home", "sized"])
+        self.assertEqual((found["nav-home"].get("viewBox"), found["sized"].get("viewBox")), ("0 0 24 24", "0 0 16 8"))
+        self.assertEqual(found["old-home"][0].get("d"), "M3 3h5")
+        self.assertEqual(self.page.count("<use href"), 5)
+        self.assertEqual(sorted(self.names), sorted(found))
+        self.assertIn("ui-a", self.sprite({"a.svg": "M0 0"}, prefix="ui-"))
+
+    def test_ids_and_classes_of_two_icons_do_not_mix(self):
+        def drawing(colour):
+            return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 9 9">'
+                    f'<style>.cls-1{{fill:{colour};stroke:url(#a)}} path.cls-1{{opacity:.5}} rect{{fill:lime!important}}</style>'
+                    f'<defs><linearGradient id="a"><stop stop-color="{colour}"/></linearGradient><path id="b" d="M0 0"/></defs>'
+                    '<path class="cls-1" d="M1 1" id="unused"/><rect style="fill:blue;stroke:red"/><use xlink:href="#b" fill="url(#a)"/></svg>')
+        found = self.sprite({"one.svg": drawing("red"), "two.svg": drawing("navy")})
+        for name, colour in (("one", "red"), ("two", "navy")):
+            shapes = found[name]
+            path = next(e for e in shapes if e.tag == self.NS + "path")
+            self.assertEqual(path.get("style"), f"fill:{colour};stroke:url(#{name}--a);opacity:.5")
+            self.assertIsNone(path.get("id"))
+            self.assertIsNone(path.get("class"))
+            self.assertEqual(shapes.find(self.NS + "rect").get("style"), "fill:lime;stroke:red")
+            use = shapes.find(self.NS + "use")
+            self.assertEqual((use.get("{http://www.w3.org/1999/xlink}href"), use.get("fill")), (f"#{name}--b", f"url(#{name}--a)"))
+            self.assertEqual(shapes.find(f".//{self.NS}linearGradient").get("id"), f"{name}--a")
+        ids = [e.get("id") for symbol in found.values() for e in symbol.iter() if e.get("id")]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertFalse([e for symbol in found.values() for e in symbol.iter() if e.tag == self.NS + "style"])
+
+    def test_text_colour_reaches_every_painted_part(self):
+        found = self.sprite({
+            "line.svg": self.icon("M0 0", 'fill="none" stroke="#222"'),
+            "solid.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><mask id="m"><rect fill="white"/></mask>'
+                         '<path fill="#f00" mask="url(#m)"/><path style="stroke:blue;fill:none"/></svg>'}, colors="text")
+        self.assertEqual((found["line"].get("fill"), found["line"].get("stroke")), ("none", "currentColor"))
+        solid = found["solid"]
+        self.assertEqual((solid.get("fill"), solid[0][0].get("fill")), ("currentColor", "white"))
+        self.assertEqual((solid[1].get("fill"), solid[2].get("style")), ("currentColor", "stroke:currentColor;fill:none"))
+        kept = self.sprite({"line.svg": self.icon("M0 0", 'fill="none" stroke="#222"')})
+        self.assertEqual((kept["line"].get("fill"), kept["line"].get("stroke")), ("none", "#222"))
+
+    def test_what_cannot_be_an_icon_is_named(self):
+        for files, words in (({"a.svg": '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>'}, "neither a viewBox"),
+                             ({"a.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><script>x</script></svg>'}, "a holds script"),
+                             ({"a.svg": "<svg"}, "a.svg is not a valid SVG"), ({"notes.txt": "<b>"}, "no SVG files"),
+                             ({"a b.svg": "M0 0", "a-b.svg": "M0 0"}, "already named a-b")):
+            with self.subTest(words=words), self.assertRaisesRegex(ValueError, words):
+                self.sprite(files)
+        noisy = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:i="http://www.inkscape.org/namespaces/inkscape" viewBox="0 0 9 9">'
+                 '<metadata>x</metadata><i:view/><path d="M0 0" i:label="x" onclick="y()"/></svg>')
+        self.assertEqual([dict(e.attrib) for e in self.sprite({"a.svg": noisy})["a"]], [{"d": "M0 0"}])
 
 
 if __name__ == "__main__":
