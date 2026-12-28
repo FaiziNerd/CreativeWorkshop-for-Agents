@@ -58,6 +58,11 @@ class BarcodeTests(unittest.TestCase):
     def test_blank_file_gives_a_clear_error(self):
         self.assert_empty_input_error("  \n")
 
+    def test_several_lines_are_not_dropped(self):
+        self.assertIn("has 2", self.invoke("SKU-1\n\nSKU-2\n")["error"]["message"])
+        padded = self.invoke("\n  SKU-1  \n\n")
+        self.assertEqual(padded["result"]["outputs"]["vector"]["props"]["code"], "SKU-1")
+
     def test_wrong_check_digit_or_extra_digits_are_rejected(self):
         for symbology, good in (("ean13", "4006381333931"), ("ean8", "96385074"), ("upca", "036000291452")):
             wrong = good[:-1] + str((int(good[-1]) + 1) % 10)

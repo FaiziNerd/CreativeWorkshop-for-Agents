@@ -12,10 +12,12 @@ PROVIDER = "python-barcode"
 
 def generate_barcode(inp, s, out_dir):
     with open(inp, encoding="utf-8-sig") as f:
-        lines = f.read().strip().splitlines()
-    code_text = lines[0].strip() if lines else ""
-    if not code_text:
+        lines = [line.strip() for line in f.read().splitlines() if line.strip()]
+    if not lines:
         raise ValueError("barcode text input is empty")
+    if len(lines) > 1:
+        raise ValueError(f"a barcode holds one line, but the text has {len(lines)}. Make one barcode for each")
+    code_text = lines[0]
     symbology = str(s.get("symbology", "code128")).lower()
     cls = barcode.get_barcode_class(symbology)
     # Code 39 has no mandatory check character, and scanners read one as part of the data
