@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 import xml.etree.ElementTree as ET
+import warnings
 import zipfile
 from unittest import mock
 
@@ -675,6 +676,44 @@ class TestScourAdapter(unittest.TestCase):
         with open(out, encoding="utf-8") as f:
             return f.read()
 
+    def test_optimize_keeps_the_colours_of_a_shape_that_is_used_elsewhere(self):
+        # Black is the colour a shape has anyway, but here it holds off the red that the use hands down.
+        for body, kept in (
+                ('<defs><g id="icon"><rect width="5" height="5" fill="#000"/><circle r="2"/></g></defs><use href="#icon" fill="red"/>',
+                 ('fill="#000"',)),
+                ('<defs><symbol id="icon"><rect width="5" height="5" fill="black" stroke="none"/></symbol></defs>'
+                 '<use href="#icon" fill="red" stroke="blue" stroke-width="2"/>', ('fill="#000"', 'stroke="none"')),
+                ('<defs><path id="icon" d="M0 0h5v5z" style="fill:#000;opacity:1"/></defs><g fill="red" opacity=".5"><use href="#icon"/></g>',
+                 ("#000",)),
+                ('<path id="icon" d="M0 0h5v5z" fill-opacity="1" stroke-linecap="butt"/><use href="#icon" x="3" fill-opacity=".3" stroke-linecap="round"/>',
+                 ('fill-opacity="1"', 'stroke-linecap="butt"'))):
+            with self.subTest(body=body):
+                out = self.optimize(body)
+                for text in kept:
+                    self.assertIn(text, out.split("<use")[0])
+
+    def test_optimize_keeps_the_look_that_a_style_sheet_decides(self):
+        # A style attribute wins over the sheet. Turned into fill="red", it would lose to it.
+        out = self.optimize('<style>rect{fill:blue}</style><rect width="5" height="5" style="fill:red"/>')
+        self.assertIn('style="fill:red"', out)
+        out = self.optimize('<style>#r{opacity:.2}</style><rect id="r" width="5" height="5" style="opacity:1;fill:#f00"/>')
+        self.assertIn("opacity:1", out)
+        # Rules that name a group need the group to be there.
+        out = self.optimize('<style>g{fill:red}</style><g><rect width="5" height="5"/></g>')
+        self.assertIn("<g><rect", out)
+        out = self.optimize('<style>g > circle{fill:orange}</style><g><circle r="3"/></g>')
+        self.assertIn("<g><circle", out)
+        # Black and no outline hold off what the class would give.
+        out = self.optimize('<style>.a{fill:red;stroke:blue}</style><g class="a"><rect width="5" height="5" fill="#000" stroke="none"/></g>')
+        self.assertIn('fill="#000"', out)
+        self.assertIn('stroke="none"', out)
+
+    def test_optimize_still_drops_what_says_nothing_in_a_plain_drawing(self):
+        out = self.optimize('<g><rect width="5" height="5" fill="#000" stroke="none" style="opacity:1"/></g><style> </style>')
+        self.assertEqual(out.count("<rect"), 1)
+        for text in ("fill=", "stroke=", "opacity", "<g>", "style="):
+            self.assertNotIn(text, out)
+
     def test_optimize_keeps_what_a_plain_href_points_to(self):
         stops = '<stop stop-color="red"/><stop offset="1"/>'
         xlink = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
@@ -1066,6 +1105,52 @@ class SpriteTests(unittest.TestCase):
         self.assertEqual((solid[1].get("fill"), solid[2].get("style")), ("currentColor", "stroke:currentColor;fill:none"))
         kept = self.sprite({"line.svg": self.icon("M0 0", 'fill="none" stroke="#222"')})
         self.assertEqual((kept["line"].get("fill"), kept["line"].get("stroke")), ("none", "#222"))
+
+    def painted(self, symbol, host):
+        """The colour of every shape when a page with that text colour uses the symbol, as inheritance decides it."""
+        found = []
+
+        def walk(elem, inherited):
+            own = {**elem.attrib, **dict(part.split(":", 1) for part in elem.get("style", "").split(";") if ":" in part)}
+            now = {key: value if (value := own.get(key, "inherit")) != "inherit" else inherited[key] for key in inherited}
+            if now["color"] == "currentColor":
+                now["color"] = inherited["color"]
+            if elem.tag in (self.NS + "path", self.NS + "rect"):
+                found.append(tuple(now["color"] if now[key] == "currentColor" else now[key] for key in ("fill", "stroke")))
+            for child in elem:
+                if child.tag not in (self.NS + "mask", self.NS + "linearGradient"):
+                    walk(child, now)
+
+        walk(symbol, {"color": host, "fill": "black", "stroke": "none"})
+        return found
+
+    def test_the_colour_of_the_page_wins_over_colours_inside_the_icon(self):
+        head = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"'
+        found = self.sprite({
+            "group.svg": f'{head}><g color="red"><path fill="green"/><g style="color:lime;opacity:.5"><path stroke="currentColor"/></g></g></svg>',
+            "root.svg": f'{head} color="red" fill="currentColor"><path/><path fill="inherit"/></svg>',
+            "sheet.svg": f'{head}><style>.a{{color:red;fill:currentColor}}</style><path class="a"/></svg>',
+            "shine.svg": f'{head}><linearGradient id="g"><stop stop-color="gold"/></linearGradient><path fill="url(#g)"/>'
+                         '<rect style="fill:none;stroke:url(#g) red"/></svg>'}, colors="text")
+        for host in ("navy", "white"):
+            with self.subTest(host=host):
+                self.assertEqual(self.painted(found["group"], host), [(host, "none"), (host, host)])
+                self.assertEqual(self.painted(found["root"], host), [(host, "none")] * 2)
+                self.assertEqual(self.painted(found["sheet"], host), [(host, "none")])
+                self.assertEqual(self.painted(found["shine"], host), [(host, "none"), ("none", host)])
+        self.assertIn("opacity:.5", found["group"][0][1].get("style"))
+        kept = self.sprite({"group.svg": f'{head}><g color="red"><path fill="currentColor"/></g></svg>'})
+        self.assertEqual(self.painted(kept["group"], "navy"), [("red", "none")])
+
+    def test_two_files_with_one_name_in_the_zip_are_reported(self):
+        path = os.path.join(self.tmp.name, "twice.zip")
+        with warnings.catch_warnings(), zipfile.ZipFile(path, "w") as archive:
+            warnings.simplefilter("ignore", UserWarning)
+            for d in ("M1 1", "M2 2"):
+                archive.writestr("star.svg", self.icon(d))
+        with self.assertRaisesRegex(ValueError, "more than one file named star.svg"):
+            adapter.invoke({"capability": "vector.svg.sprite@1", "inputs": {"icons": {"path": path}}, "settings": {},
+                            "output_dir": self.tmp.name})
 
     def test_what_cannot_be_an_icon_is_named(self):
         for files, words in (({"a.svg": '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>'}, "neither a viewBox"),

@@ -75,6 +75,50 @@ class QpdfTests(unittest.TestCase):
         with pikepdf.open(out["path"]) as pdf:
             self.assertEqual(list(map(float, pdf.pages[0].CropBox)), list(map(float, pdf.pages[0].MediaBox)))
 
+    def cropped(self, settings, **page):
+        """The crop box that a one-page PDF of 600 by 800 points gets, or the message when it is refused."""
+        source = os.path.join(self.tmp, "page.pdf")
+        with pikepdf.new() as pdf:
+            pdf.add_blank_page(page_size=(600, 800))
+            inherited = page.pop("Inherited", None)
+            for key, value in page.items():
+                pdf.pages[0].obj[f"/{key}"] = value
+            if inherited is not None:
+                pdf.Root.Pages.Rotate = inherited
+            pdf.save(source)
+        response = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.crop@1", "settings": settings,
+            "inputs": {"document": {"path": source, "format": "pdf"}}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+        }})[0]
+        if "error" in response:
+            return response["error"]["message"]
+        with pikepdf.open(response["result"]["outputs"]["document"]["path"]) as pdf:
+            return list(map(float, pdf.pages[0].CropBox))
+
+    def test_crop_measures_a_turned_page_as_it_is_shown(self):
+        # 100 points off the left and 50 off the bottom of what the reader sees, whichever way the page is stored.
+        for turn, expected in ((0, [100, 50, 600, 800]), (90, [0, 100, 550, 800]), (180, [0, 0, 500, 750]),
+                               (270, [50, 0, 600, 700]), (-90, [50, 0, 600, 700]), (450, [0, 100, 550, 800])):
+            with self.subTest(turn=turn):
+                self.assertEqual(self.cropped({"left": 100, "bottom": 50}, Rotate=turn), expected)
+        self.assertEqual(self.cropped({"left": 100, "bottom": 50}, Inherited=90), [0, 100, 550, 800])
+        # A page shown 800 wide can be cut at 700, and one shown 600 high cannot be cut at 700.
+        self.assertEqual(self.cropped({"left": 700}, Rotate=90), [0, 700, 600, 800])
+        self.assertEqual(self.cropped({"right": 700, "top": 300}, Rotate=270), [0, 100, 300, 800])
+        self.assertIn("exceeds page 1", self.cropped({"top": 700}, Rotate=90))
+
+    def test_crop_starts_from_what_an_earlier_crop_left(self):
+        earlier = pikepdf.Array([100, 200, 400, 600])
+        self.assertEqual(self.cropped({"left": 50, "bottom": 50}, CropBox=earlier), [150, 250, 400, 600])
+        self.assertEqual(self.cropped({}, CropBox=earlier), [100, 200, 400, 600])
+        self.assertEqual(self.cropped({"right": 250, "top": 300}, CropBox=earlier), [100, 200, 350, 500])
+        self.assertIn("exceeds page 1", self.cropped({"right": 301}, CropBox=earlier))
+        self.assertEqual(self.cropped({"left": 50, "bottom": 50}, CropBox=earlier, Rotate=90), [100, 250, 350, 600])
+        # Paper with a margin for the printer: the page is what readers show, not the sheet around it.
+        self.assertEqual(self.cropped({"left": 100}, MediaBox=pikepdf.Array([-20, -20, 620, 820]),
+                                      CropBox=pikepdf.Array([0, 0, 600, 800])), [100, 0, 600, 800])
+        self.assertEqual(self.cropped({"left": 10}, CropBox=pikepdf.Array([-50, 700, 300, 900])), [10, 700, 300, 800])
+
     def test_crop_rejects_invalid_bounds_and_page_selection(self):
         for settings, expected in (({"left": 5, "bottom": 5, "right": 5, "top": 10}, "crop rectangle"),
                                    ({"left": 0, "bottom": 0, "right": 9999, "top": 10}, "exceeds page"),
@@ -412,6 +456,115 @@ class AttachTests(unittest.TestCase):
 
     def test_a_missing_file_stops_the_run(self):
         self.assertIn("gone.csv", self.attach(self.saved("table.csv"), os.path.join(self.tmp, "gone.csv")))
+
+
+class PosterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def page(self, size=(595.276, 841.89), rotate=0, box=None):
+        path = os.path.join(self.tmp, "flyer.pdf")
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page(page_size=size)
+            page.Contents = pdf.make_stream(b"1 0 0 rg 0 0 10 10 re f")
+            page.Rotate = rotate
+            if box:
+                page.MediaBox = page.CropBox = pikepdf.Array(box)
+            pdf.save(path)
+        return path
+
+    def poster(self, path, **settings):
+        line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "document.pdf.poster@1", "settings": settings, "inputs": {"document": {"path": path}},
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}}) + "\n"
+        reply = json.loads(subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=line, capture_output=True,
+                                          text=True, encoding="utf-8").stdout)
+        if "error" in reply:
+            return reply["error"]["message"], None
+        out = reply["result"]["outputs"]["document"]
+        return out["path"], out["props"]
+
+    @staticmethod
+    def sheets(path):
+        """Of each sheet: its size, where the lower left corner of the poster lies and how much it is enlarged, in mm."""
+        found, mm = [], 72 / 25.4
+        with pikepdf.open(path) as pdf:
+            for page in pdf.pages:
+                scale, x, y = next(([float(n) for n in (part.operands[0], part.operands[4], part.operands[5])]
+                                    for part in pikepdf.parse_content_stream(page) if str(part.operator) == "cm"))
+                words = b"".join(bytes(part.operands[0]) for part in pikepdf.parse_content_stream(page)
+                                 if str(part.operator) == "Tj")
+                found.append(([float(n) / mm for n in page.MediaBox[2:]], scale, x / mm, y / mm, words.decode()))
+        return found
+
+    def test_poster_keeps_printable_annotations_without_form_fields(self):
+        source = os.path.join(self.tmp, "annotated.pdf")
+        with pikepdf.new() as pdf:
+            page = pdf.add_blank_page()
+            appearance = pdf.make_stream(b"1 0 0 rg 0 0 20 20 re f")
+            appearance.Type, appearance.Subtype = pikepdf.Name.XObject, pikepdf.Name.Form
+            appearance.BBox = [0, 0, 20, 20]
+            note = pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Square, F=4,
+                                      Rect=[40, 40, 60, 60], AP=pikepdf.Dictionary(N=appearance))
+            page.Annots = [pdf.make_indirect(note)]
+            pdf.save(source)
+        poster, _ = self.poster(source, columns=1)
+        with pikepdf.open(poster) as pdf:
+            design = pdf.pages[0].Resources.XObject.Page
+            self.assertIn(b" Do", design.read_bytes())
+            self.assertTrue(any(b"1 0 0 rg" in obj.read_bytes() for obj in design.Resources.XObject.values()))
+
+    def test_sheets_continue_each_other_with_the_overlap(self):
+        path, props = self.poster(self.page(), columns=3)
+        sheets = self.sheets(path)
+        self.assertEqual((props["columns"], props["rows"], len(sheets)), (3, 3, 9))
+        self.assertEqual([name for *_, name in sheets], ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3"])
+        paper = sheets[0][0]
+        for one, two in ((0, 1), (1, 2), (3, 4)):
+            self.assertAlmostEqual(sheets[one][2] - sheets[two][2], paper[0] - 2 * 8 - 10, places=2)
+        for one, two in ((0, 3), (3, 6)):
+            self.assertAlmostEqual(sheets[two][3] - sheets[one][3], paper[1] - 2 * 8 - 10, places=2)
+        # Three sheets of 194 mm that share 10 mm twice.
+        self.assertAlmostEqual(props["poster_mm"][0], 3 * (paper[0] - 16) - 20, places=0)
+        self.assertAlmostEqual(props["poster_mm"][0] / props["poster_mm"][1], 210 / 297, places=2)
+
+    def test_a_given_width_and_the_real_size(self):
+        plan = self.page((841 * 72 / 25.4, 594 * 72 / 25.4))
+        path, props = self.poster(plan, width=841)
+        self.assertEqual((props["enlarged_percent"], props["poster_mm"]), (100, [841, 594]))
+        covered = [props["columns"] * 194 - (props["columns"] - 1) * 10, props["rows"] * 281 - (props["rows"] - 1) * 10]
+        if props["sheet"] == "landscape":
+            covered = [props["columns"] * 281 - (props["columns"] - 1) * 10, props["rows"] * 194 - (props["rows"] - 1) * 10]
+        self.assertTrue(covered[0] >= 841 and covered[1] >= 594)
+        counts = [self.poster(plan, width=841, orientation=way)[1]["pages"] for way in ("portrait", "landscape")]
+        self.assertEqual(props["pages"], min(counts))
+
+    def test_one_sheet_turned_and_moved_pages(self):
+        path, props = self.poster(self.page(), columns=1, margin=0, paper="a4")
+        self.assertEqual((props["pages"], props["enlarged_percent"]), (1, 100))
+        self.assertEqual(self.sheets(path)[0][4], "")               # one sheet needs no name
+        for rotate, box in ((90, None), (180, None), (270, (100, 50, 500, 350)), (0, (100, 50, 500, 350))):
+            with self.subTest(rotate=rotate, box=box):
+                path, props = self.poster(self.page(rotate=rotate, box=box), columns=2)
+                width, height = (400, 300) if box else (595.276, 841.89)
+                if rotate % 180:
+                    width, height = height, width
+                self.assertAlmostEqual(props["poster_mm"][0] / props["poster_mm"][1], width / height, delta=0.01)
+                sheet = self.sheets(path)[-props["columns"]]      # the lower left one shows the corner of the page
+                with pikepdf.open(path) as pdf:
+                    form = pdf.pages[0].Resources.XObject.Page
+                    a, b, c, d, e, f = [float(n) for n in form.get("/Matrix", (1, 0, 0, 1, 0, 0))]
+                    corners = [(x * a + y * c + e, x * b + y * d + f) for x in map(float, form.BBox[::2]) for y in map(float, form.BBox[1::2])]
+                corner = [min(p[i] for p in corners) * sheet[1] * 25.4 / 72 + sheet[2 + i] for i in (0, 1)]
+                self.assertTrue(all(7.99 <= place < sheet[0][i] for i, place in enumerate(corner)), corner)
+
+    def test_what_cannot_be_printed(self):
+        page = self.page()
+        self.assertIn("page 5 does not exist", self.poster(page, page=5)[0])
+        self.assertIn("200 is the most", self.poster(page, width=9000)[0])
+        with open(self.poster(page)[0], "rb") as one, open(self.poster(page)[0], "rb") as two:
+            self.assertEqual(one.read(), two.read())
 
 
 if __name__ == "__main__":

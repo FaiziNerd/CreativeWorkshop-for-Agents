@@ -30,6 +30,10 @@ def _read(path, prefix):
                    and "__MACOSX" not in entry.filename and not os.path.basename(entry.filename).startswith(".")]
         if sum(entry.file_size for entry in entries) > MOST_BYTES:
             raise ValueError("the icons are larger than 20 MB in total. Optimize them first")
+        names = [entry.filename for entry in entries]
+        twice = sorted({name for name in names if names.count(name) > 1})
+        if twice:
+            raise ValueError(f"the ZIP holds more than one file named {twice[0]}. Rename one of them")
         files = {entry.filename: archive.read(entry) for entry in entries}
     if not files:
         raise ValueError("the ZIP holds no SVG files")
@@ -128,21 +132,24 @@ def _own_names(root, ident):
 
 
 def _one_colour(root):
-    """Let the page decide the colour. What is not painted, and the white of a mask, stays."""
+    """Let the page decide the colour. What is not painted, and the white of a mask, stays. Gradients and patterns become
+    the one colour too, and no group keeps a colour of its own, or currentColor would mean that one and not the page's."""
     masks = {id(part) for elem in root.iter() if _tag(elem) in ("mask", "clipPath") for part in elem.iter()}
 
     def paint(value):
-        return value if value.strip().lower() in ("none", "transparent", "inherit", "currentcolor") or "url(" in value else "currentColor"
+        return value if value.strip().lower() in ("none", "transparent", "inherit") else "currentColor"
 
     for elem in root.iter():
         if id(elem) in masks:
             continue
+        elem.attrib.pop("color", None)
         for key in ("fill", "stroke"):
             if key in elem.attrib:
                 elem.set(key, paint(elem.get(key)))
         if "style" in elem.attrib:
             parts = [part.split(":", 1) for part in elem.get("style").split(";") if ":" in part]
-            elem.set("style", ";".join(f"{k.strip()}:{paint(v) if k.strip() in ('fill', 'stroke') else v.strip()}" for k, v in parts))
+            elem.set("style", ";".join(f"{k.strip()}:{paint(v) if k.strip() in ('fill', 'stroke') else v.strip()}"
+                                       for k, v in parts if k.strip() != "color"))
 
 
 def _clean(root, name):
@@ -173,9 +180,9 @@ def write(path, s, out_dir):
         box = _box(root, ident)
         _clean(root, ident)
         _inline(root)
-        _own_names(root, ident)
         if mono:
             _one_colour(root)
+        _own_names(root, ident)
         symbol = ET.SubElement(sprite, f"{{{SVG}}}symbol", {"id": ident, "viewBox": box})
         # What the drawing sets for all of its shapes moves along, such as fill="none" on an outline icon.
         kept = {key: value for key, value in root.attrib.items() if key not in (
