@@ -13,6 +13,8 @@ what is wrong and what to do about it:
 | Problem | What it means | What helps |
 | --- | --- | --- |
 | `gaps`, `inside-out` | The printer cannot tell inside from outside | `3d.mesh.repair` |
+| `part-inside-out` | One of several parts faces the wrong way and may be missing in the print. Hollow spaces are not meant | `3d.mesh.repair` |
+| `buried-part` | A closed surface lies inside solid material | Turn it around if it should be hollow, or remove it |
 | `too-large` | It does not fit the bed, also not when turned by 90 degrees | Print it smaller. The report says at how many percent it fits. |
 | `overhang` | Parts lean out so far that they need supports | Turn the model, or switch supports on |
 | `thin-walls` | Walls thinner than the printer can make | Print it larger, or thicken the walls |

@@ -18,6 +18,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 CUBE = os.path.join(ROOT, "conformance", "fixtures", "mesh", "cube.obj")
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_papercraft import PapercraftTests, PatternTests  # noqa: E402,F401
+
 
 class TrimeshTests(unittest.TestCase):
     def setUp(self):
@@ -649,6 +652,47 @@ class TrimeshTests(unittest.TestCase):
         self.assertTrue(self.checked(beam, bed="310 x 220 x 100")[0]["ready"])       # fits when it is turned
         self.assertIn("tiny", self.checked(trimesh.creation.box((0.04, 0.03, 0.02)))[1])
         self.assertIn("220x220x250", self.checked(beam, bed="big")[0])
+
+    def test_a_part_that_is_inside_out_is_found_next_to_a_larger_one(self):
+        def parts(small, large):
+            """A cube of 20 mm and one of 10 mm beside it on the plate."""
+            one = trimesh.creation.box((20, 20, 20)).apply_translation((0, 0, 10))
+            two = trimesh.creation.box((10, 10, 10)).apply_translation((25, 0, 5))
+            for turned, part in ((large, one), (small, two)):
+                if turned:
+                    part.invert()
+            return trimesh.util.concatenate([one, two])
+
+        report, problems = self.checked(parts(False, False))
+        self.assertEqual((report["ready"], problems, report["volume_cm3"]), (True, {}, 9))
+        for small, large in ((True, False), (False, True)):
+            with self.subTest(small=small, large=large):
+                report, problems = self.checked(parts(small, large))
+                self.assertEqual((report["ready"], report["volume_cm3"]), (False, 9))
+                self.assertEqual((set(problems), problems["part-inside-out"]["surfaces"]), ({"part-inside-out"}, 1))
+        report, problems = self.checked(parts(True, True))
+        self.assertEqual((report["ready"], report["volume_cm3"], set(problems)), (True, 9, {"inside-out"}))
+
+    def test_a_cavity_faces_inwards_and_that_is_right(self):
+        def nested(*sizes, turned=()):
+            shells = []
+            for number, size in enumerate(sizes):
+                shell = trimesh.creation.box((size, size, size))
+                if number in turned:
+                    shell.invert()
+                shells.append(shell)
+            return trimesh.util.concatenate(shells)
+
+        for model, volume, ready, kinds in (
+                (nested(20, 10, turned=[1]), 7, True, set()),                       # hollow
+                (nested(20, 10, 4, turned=[1]), 7.064, True, set()),                # and a loose piece in the hollow
+                (nested(20, 10, turned=[0]), 7, True, {"inside-out"}),              # hollow, all of it turned
+                (nested(20, 10), 8, True, {"buried-part"}),
+                (nested(20, 10, 4, turned=[1, 2]), 7.064, False, {"part-inside-out"})):
+            with self.subTest(volume=volume, kinds=kinds):
+                report, problems = self.checked(model)
+                # The ceiling of a cavity hangs over, which is another matter.
+                self.assertEqual((report["volume_cm3"], report["ready"], set(problems) - {"overhang"}), (volume, ready, kinds))
 
     def test_gaps_stop_the_print(self):
         box = trimesh.creation.box((40, 30, 20))

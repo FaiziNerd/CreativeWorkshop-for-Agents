@@ -3,8 +3,10 @@ import math
 
 import manifold3d
 import numpy as np
+import trimesh
 
 DENSITY = {"pla": 1.24, "petg": 1.27, "abs": 1.04, "resin": 1.15, "nylon": 1.14}       # grams per cubic centimetre
+MOST_SHELLS = 2000      # separate surfaces; each is compared with those around it
 SPOTS = 3000            # places on the surface where the wall is measured
 FLOOR = 0.02            # millimetres above the lowest point that still count as lying on the plate
 
@@ -43,6 +45,59 @@ def _walls(shape):
     return found
 
 
+def _around(point, triangles):
+    """How often a closed surface goes around a point: 1 inside, 0 outside, -1 inside a surface that faces inwards."""
+    a, b, c = np.moveaxis(triangles - point, 1, 0)
+    la, lb, lc = (np.linalg.norm(side, axis=1) for side in (a, b, c))
+    over = np.einsum("ij,ij->i", a, np.cross(b, c))
+    under = la * lb * lc + np.einsum("ij,ij->i", a, b) * lc + np.einsum("ij,ij->i", b, c) * la + np.einsum("ij,ij->i", c, a) * lb
+    return float(np.arctan2(over, under).sum() / (2 * math.pi))
+
+
+def _shells(shape):
+    """The separate closed surfaces of a model: turns those that face the wrong way, and adds up the material.
+
+    A surface that faces inwards is right where it bounds a cavity, inside another surface. Anywhere else it is a part
+    that is written inside out. The sum of all volumes hides that when another part is larger."""
+    links = trimesh.graph.connected_components(shape.face_adjacency, nodes=np.arange(len(shape.faces)), min_len=1)
+    if len(links) > MOST_SHELLS:
+        raise ValueError(f"the model has {len(links)} separate surfaces, and {MOST_SHELLS} is the most. Check its parts one by one")
+    triangles, shells = shape.triangles, []
+    middle = shape.bounds.mean(axis=0)
+    for faces in links:
+        own = triangles[faces]
+        volume = float(np.einsum("ij,ij->i", own[:, 0] - middle, np.cross(own[:, 1] - middle, own[:, 2] - middle)).sum() / 6)
+        shells.append({"faces": faces, "volume": volume, "low": own.min(axis=(0, 1)), "high": own.max(axis=(0, 1)), "own": own})
+    shells.sort(key=lambda shell: -abs(shell["volume"]))        # what holds something is larger than what it holds
+    for n, shell in enumerate(shells):
+        shell["outside"] = []
+        for m, other in enumerate(shells[:n]):
+            if (other["low"] <= shell["low"]).all() and (other["high"] >= shell["high"]).all():
+                turns = [abs(_around(corner, other["own"])) for corner in shell["own"][:5].mean(axis=1)]
+                if np.median(turns) > 0.5:
+                    shell["outside"].append(m)
+    outer = [shell for shell in shells if not shell["outside"]]
+    whole = all(shell["volume"] < 0 for shell in outer)         # everything is inside out, cavities too
+    wrong, buried, material = 0, 0, 0.0
+    for shell in shells:
+        sign = -1 if (shell["volume"] < 0) != whole else 1
+        depth = sum(shells[m]["sign"] for m in shell["outside"])
+        if sign < 0 and depth < 1:
+            sign, wrong = 1, wrong + 1
+            shape.faces[shell["faces"]] = shape.faces[shell["faces"]][:, ::-1]
+        shell["sign"] = sign
+        if sign < 0:
+            material -= abs(shell["volume"]) if depth == 1 else 0
+        elif depth < 1:
+            material += abs(shell["volume"])
+        else:
+            buried += 1
+    if whole:
+        shape.invert()          # with the parts turned above, which now face the same way as the rest
+    return {"count": len(shells), "whole": whole, "wrong": wrong, "buried": buried,
+            "hollow": sum(shell["sign"] < 0 for shell in shells), "material": material}
+
+
 def check(shape, up, s):
     height, bed = float(s.get("height", 0)), _bed(s.get("bed", "220x220x250"))
     steepest, thinnest = float(s.get("overhang", 45)), float(s.get("thinnest_wall", 0.8))
@@ -55,16 +110,25 @@ def check(shape, up, s):
     def problem(kind, stops, text, **facts):
         problems.append({"kind": kind, "stops_printing": stops, "text": text, **facts})
 
-    closed = bool(shape.is_watertight)
+    closed, shells = bool(shape.is_watertight), None
     if not closed:
         holes = int(np.sum(np.bincount(shape.edges_unique_inverse) == 1))
         problem("gaps", True, "The surface has gaps, so the printer cannot tell inside from outside. "
                 "Run 3d.mesh.repair on the model.", open_edges=holes)
     elif not shape.is_winding_consistent:
         problem("inside-out", True, "Some surfaces face the wrong way. Run 3d.mesh.repair on the model.")
-    elif shape.volume < 0:
-        shape.invert()
-        problem("inside-out", False, "The model is written inside out. Most printing programs turn it around by themselves.")
+    else:
+        shells = _shells(shape)
+        if shells["whole"]:
+            problem("inside-out", False, "The model is written inside out. Most printing programs turn it around by themselves.")
+        if shells["wrong"]:
+            problem("part-inside-out", True, f"{shells['wrong']} of {shells['count']} separate surfaces face the wrong way, so that "
+                    "part may be missing in the print. " + ("Turn its faces around in a 3D program; 3d.mesh.repair would also "
+                                                            "turn the hollow spaces." if shells["hollow"] else
+                                                            "Run 3d.mesh.repair on the model."), surfaces=shells["wrong"])
+        if shells["buried"]:
+            problem("buried-part", False, f"{shells['buried']} closed surfaces lie inside solid material and are printed as part "
+                    "of it. If they should be hollow, turn their faces around.", surfaces=shells["buried"])
     lying, standing = sorted(size[:2]), size[2]
     if lying[0] > min(bed[:2]) or lying[1] > max(bed[:2]) or standing > bed[2]:
         share = min(min(bed[:2]) / lying[0], max(bed[:2]) / lying[1], bed[2] / standing)
@@ -105,7 +169,7 @@ def check(shape, up, s):
               "size_mm": [round(side, 2) for side in size], "closed": closed, "loose_surfaces": pieces,
               "overhang_mm2": round(overhang, 1), "base_mm2": round(contact, 1), "walls": walls}
     if closed:
-        volume = abs(float(shape.volume)) / 1000
+        volume = (shells["material"] if shells else abs(float(shape.volume))) / 1000
         report["volume_cm3"] = round(volume, 3)
         report["solid_weight_g"] = round(volume * DENSITY[str(s.get("material", "pla"))], 2)
     return report
