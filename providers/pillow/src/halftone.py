@@ -6,6 +6,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageMath
 # The classic angles. Screens that lie at the same angle would make a coarse pattern of their own.
 INKS = (((0, 174, 239), 15), ((236, 0, 140), 75), ((255, 242, 0), 0), ((0, 0, 0), 45))
 
+SMALLEST = 2        # pixels between two dots; closer ones cannot be told apart, and would need an enormous picture
 EDGE = 0.5          # shapes are drawn with their outline, which adds half a pixel on every side
 
 
@@ -83,6 +84,8 @@ def halftone(image, s, parse_color):
     if alpha is not None:           # behind transparent parts there is paper, and paper gets no dots
         rgb = Image.composite(rgb, Image.new("RGB", rgb.size, "white"), alpha)
     cell = float(s.get("size", 0)) or max(3.0, max(rgb.size) / 120)
+    if cell < SMALLEST:
+        raise ValueError(f"size {cell:g} is too small for dots. Use {SMALLEST} pixels or more, or 0 to choose one that fits")
     if cell > max(rgb.size):
         raise ValueError(f"size {cell:g} is larger than the picture, which is {rgb.width} x {rgb.height} pixels")
     fine = 4 if rgb.width * rgb.height <= 4_000_000 else 3 if rgb.width * rgb.height <= 16_000_000 else 1
@@ -101,21 +104,32 @@ def halftone(image, s, parse_color):
     if s.get("invert", False):
         tones = [ImageChops.invert(tone) for tone in tones]
     masks = [_screen(tone, cell, turn, shape, fine) for tone, (_, turn) in zip(tones, inks)]
-    result = Image.new("RGB", rgb.size, paper[:3])
+    bare = paper[3] < 255               # no paper: only the ink stays, for shirts and stickers
+    # Inks let the paper shine through, so without one they are printed on white, which is taken out again below.
+    result = Image.new("RGB", rgb.size, "white" if bare else paper[:3])
     for mask, (ink, _) in zip(masks, inks):
         printed = ImageChops.multiply(result, Image.new("RGB", rgb.size, ink)) if style == "color" else ink
         result.paste(printed, (0, 0, *rgb.size), mask)
-    if paper[3] < 255:                  # no paper: only the ink stays, for shirts and stickers
+    if bare:
         cover = masks[0]
         for mask in masks[1:]:
             cover = ImageChops.screen(cover, mask)
-        plain = Image.new("RGB", rgb.size, inks[0][0]) if style != "color" else result
+        plain = Image.new("RGB", rgb.size, inks[0][0]) if style != "color" else _without_white(result, cover)
         result = plain.convert("RGBA")
-        result.putalpha(cover)
+        # Where the photo itself is transparent there is nothing to print, also when bright and dark are swapped.
+        result.putalpha(cover if alpha is None else ImageChops.multiply(cover, alpha))
     elif alpha is not None:
         result = result.convert("RGBA")
         result.putalpha(alpha)
     return result
+
+
+def _without_white(printed, cover):
+    """The colour of the ink alone: laid over white with this coverage, it looks as printed."""
+    return Image.merge("RGB", [ImageMath.lambda_eval(
+        lambda a: a["convert"](a["max"](a["min"](
+            255 - (255 - a["band"]) * 255 / a["max"](a["cover"], 1), 255), 0), "L"), band=band, cover=cover)
+        for band in printed.split()])
 
 
 def _share(band, room):

@@ -481,13 +481,15 @@ def pdf_redact(inp, s, out_dir):
                 redactions += len(hits)
                 changed = True
             if rect is not None and (page_num == 0 or page_num == idx):
-                if not rect.intersects(page.rect * page.derotation_matrix):
+                # The box is meant on the page as it is shown. A page can be stored turned, and everything below counts from there.
+                area = (rect * page.derotation_matrix).normalize()
+                if rect.is_empty or not rect.intersects(page.rect):
                     raise ValueError(f"box must cover a nonempty area on page {idx}")
                 # Include the underlying glyphs and their accessibility text where the box cuts through a word.
                 for flags in (fitz.TEXTFLAGS_WORDS, fitz.TEXTFLAGS_WORDS | fitz.TEXT_IGNORE_ACTUALTEXT):
                     spoken_terms.extend(word[4] for word in page.get_text("words", flags=flags)
-                                        if rect.intersects(fitz.Rect(word[:4])))
-                page.add_redact_annot(rect, fill=fill)
+                                        if area.intersects(fitz.Rect(word[:4])))
+                page.add_redact_annot(area, fill=fill)
                 page.apply_redactions()
                 redactions += 1
                 changed = boxed = True
@@ -501,9 +503,9 @@ def pdf_redact(inp, s, out_dir):
             redactions += _drop_links(pdf, page, mentions)
             # Notes and form values are stored outside the page text, so redaction marks leave them in place.
             redactions += _drop(page.first_annot, page.delete_annot, lambda a: (
-                mentions(*a.info.values()) or (boxed and rect.intersects(a.rect))))
+                mentions(*a.info.values()) or (boxed and area.intersects(a.rect))))
             doomed = {w.xref for w in page.widgets()
-                      if mentions(w.field_value, w.field_label, w.choice_values) or (boxed and rect.intersects(w.rect))}
+                      if mentions(w.field_value, w.field_label, w.choice_values) or (boxed and area.intersects(w.rect))}
             for xref in doomed:
                 _clear_value(doc, xref)
             redactions += _drop(page.first_widget, page.delete_widget, lambda w: w.xref in doomed)
@@ -824,6 +826,91 @@ def pdf_booklet(inp, s, out_dir):
         booklet.save(out, deflate=True, no_new_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": total // 2, "sheets": total // 4,
+                                   "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
+
+
+# One-sheet mini-zine. Each entry is (row, column, upside down) on the landscape
+# sheet for pages 1 to 8, spine on the left. The sheet folds into four leaves,
+# 1|2, 3|4, 5|6 and 7|8. Leaves 1|2 and 5|6 fold over the long centre line, so
+# their second page is printed upside down; 3|4 and 7|8 fold over the short
+# centre line across the cut, so both their pages face the same way. Consecutive leaves
+# meet at the spine folds on either side of the outer columns.
+_ZINE_SLOTS = ((1, 3, False), (0, 3, True), (0, 2, True), (0, 1, True),
+               (0, 0, True), (1, 0, False), (1, 1, False), (1, 2, False))
+
+
+def _zine_guides(sheet, width, height):
+    fold = {"color": (0.55, 0.55, 0.55), "width": 0.5, "dashes": "[1 2] 0"}
+    middle = height / 2
+    for column in (1, 2, 3):
+        x = width * column / 4
+        sheet.draw_line((x, 0), (x, height), **fold)
+    for start, stop in ((0, width / 4), (width * 3 / 4, width)):
+        sheet.draw_line((start, middle), (stop, middle), **fold)
+    sheet.draw_line((width / 4, middle), (width * 3 / 4, middle),
+                    color=(0, 0, 0), width=0.75, dashes="[6 3] 0")
+
+
+def pdf_mini_zine(inp, s, out_dir):
+    paper = s.get("paper", "a4")
+    binding = s.get("binding", "left")
+    margin_mm = s.get("margin_mm", 4)
+    guides = s.get("guides", True)
+    if paper not in ("a3", "a4", "a5", "us-letter", "us-legal"):
+        raise ValueError("paper must be a3, a4, a5, us-letter or us-legal")
+    if binding not in ("left", "right"):
+        raise ValueError("binding must be left or right")
+    if type(margin_mm) not in (int, float) or not 0 <= margin_mm <= 20:
+        raise ValueError("margin_mm must be a number between 0 and 20")
+    if type(guides) is not bool:
+        raise ValueError("guides must be true or false")
+
+    width, height = fitz.paper_size(paper.removeprefix("us-") + "-l")
+    margin = margin_mm * 72 / 25.4
+    cell_width, cell_height = width / 4, height / 2
+    if min(cell_width, cell_height) <= 2 * margin:
+        raise ValueError("margin_mm leaves no room for the pages. Reduce margin_mm or choose larger paper")
+
+    out = os.path.join(out_dir, "mini-zine.pdf")
+    with fitz.open(inp) as source, fitz.open() as zine:
+        _require_unlocked(source)
+        if not source.is_pdf or not len(source):
+            raise ValueError("a mini-zine needs a PDF with at least one page")
+        if len(source) > 8:
+            raise ValueError(f"a mini-zine holds at most 8 pages and this PDF has {len(source)}. "
+                             "Pick 8 pages with document.pdf.extract-pages, or print a longer "
+                             "document with document.pdf.booklet")
+        # show_pdf_page copies the artwork without the document's layer visibility settings.
+        if source.get_ocgs():
+            raise ValueError("this PDF has layers that could reveal hidden artwork when printed. "
+                             "Export a flat PDF with only the artwork you want to print")
+        displays = [page.rect for page in source]
+        _bake_for_print(source)
+        sheet = zine.new_page(width=width, height=height)
+        for index, page in enumerate(source):
+            if displays[index].is_empty or displays[index].is_infinite:
+                raise ValueError(f"page {index + 1} has invalid dimensions and cannot fit on the sheet")
+            row, column, upside_down = _ZINE_SLOTS[index]
+            if binding == "right":
+                column = 3 - column
+            slot = fitz.Rect(column * cell_width + margin, row * cell_height + margin,
+                             (column + 1) * cell_width - margin, (row + 1) * cell_height - margin)
+            if not page.get_contents():
+                continue
+            # Import the unrotated crop box and apply the display rotation in
+            # the placement (positive is counterclockwise), plus a half turn
+            # for the row that folds behind. show_pdf_page keeps the aspect
+            # ratio and centres the page in its slot.
+            angle = page.rotation
+            if angle:
+                page.set_rotation(0)
+            sheet.show_pdf_page(slot, source, index, rotate=(180 * upside_down - angle) % 360)
+        if guides:
+            _zine_guides(sheet, width, height)
+        zine.save(out, deflate=True, no_new_id=True)
+        blanks = 8 - len(source)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"format": "pdf", "pages": 1, "sheets": 1, "zine_pages": 8,
                                    "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
 
 
@@ -1961,7 +2048,135 @@ def pdf_compare(inp, s, out_dir, revised):
     return {"document": {"path": out, "format": "pdf", "props": props}}
 
 
+def _print_boxes(page, obj, min_bleed, issues):
+    """Compare boxes in unrotated PDF coordinates, then size the finished sheet."""
+    unit = mupdf.pdf_dict_gets(obj, "UserUnit")
+    scale = mupdf.pdf_to_real(unit) if unit.m_internal else 1
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError(f"invalid UserUnit on page {page.number + 1}")
+    mm = scale * 25.4 / 72
+
+    def box(name, missing_code):
+        value = mupdf.pdf_dict_gets(obj, name)
+        if not value.m_internal:
+            if min_bleed:
+                issues.append({"code": missing_code})
+            return crop, False
+        if mupdf.pdf_array_len(value) == 4:
+            coords = [mupdf.pdf_array_get(value, i) for i in range(4)]
+            if all(mupdf.pdf_is_number(c) for c in coords):
+                rect = fitz.Rect([mupdf.pdf_to_real(c) for c in coords]).normalize()
+                if not rect.is_empty and not rect.is_infinite and all(map(math.isfinite, rect)):
+                    return rect, True
+        issues.append({"code": "invalid_box", "box": name})
+        return None, True
+
+    media = page.mediabox
+    crop = page.cropbox
+    # PyMuPDF exposes CropBox from the top, but MediaBox uses the PDF origin.
+    crop = fitz.Rect(crop.x0, media.y1 - crop.y1, crop.x1, media.y1 - crop.y0)
+    trim, has_trim = box("TrimBox", "missing_trim_box")
+    bleed, has_bleed = box("BleedBox", "missing_bleed_box")
+    for name, rect in (("TrimBox", trim), ("BleedBox", bleed)):
+        if rect is not None and not media.contains(rect):
+            issues.append({"code": "box_outside_media", "box": name})
+    if trim is None:
+        return None, None
+    size = [trim.width * mm, trim.height * mm]
+    if page.rotation in (90, 270):
+        size.reverse()
+    if bleed is None:
+        return size, None
+    edges = {"left": trim.x0 - bleed.x0, "bottom": trim.y0 - bleed.y0,
+             "right": bleed.x1 - trim.x1, "top": bleed.y1 - trim.y1}
+    margins = {edge: round(points * mm, 3) for edge, points in edges.items()}
+    outside = [edge for edge, margin in margins.items() if margin < 0]
+    if outside:
+        issues.append({"code": "trim_outside_bleed", "edges": outside})
+    elif min_bleed and has_trim and has_bleed:
+        short = [edge for edge, margin in margins.items() if margin < min_bleed]
+        if short:
+            issues.append({"code": "insufficient_bleed", "edges": short})
+    return size, margins
+
+
+def _print_fonts(page, issues):
+    # Font resources include those in nested forms. Type 3 embeds glyphs as page instructions.
+    fonts = []
+    seen = set()
+    for xref, extension, kind, name, resource, _ in page.get_fonts():
+        key = xref or (resource, name)
+        if key in seen:
+            continue
+        seen.add(key)
+        embedded = kind == "Type3" or extension != "n/a"
+        fonts.append({"name": name or resource, "embedded": embedded})
+        if not embedded:
+            issues.append({"code": "font_not_embedded", "font": name or resource})
+    return fonts
+
+
+def _print_images(page, min_dpi, issues):
+    images = page.get_image_info()
+    for number, image in enumerate(images, 1):
+        # The two vectors are the placed image axes, even when rotated or skewed.
+        a, b, c, d = image["transform"][:4]
+        width, height = math.hypot(a, b), math.hypot(c, d)
+        if not width or not height or not math.isfinite(width + height):
+            issues.append({"code": "unknown_image_dpi", "image": number})
+            continue
+        dpi = [round(72 * image["width"] / width, 2), round(72 * image["height"] / height, 2)]
+        if min(dpi) < min_dpi:
+            issues.append({"code": "low_image_dpi", "image": number, "dpi": dpi,
+                           "pixels": [image["width"], image["height"]]})
+    return len(images)
+
+
+def pdf_preflight(inp, s, out_dir):
+    min_dpi, min_bleed = s.get("min_dpi", 300), s.get("min_bleed_mm", 0)
+    if type(min_dpi) is not int or not 1 <= min_dpi <= 9600:
+        raise ValueError("min_dpi must be an integer from 1 to 9600")
+    if type(min_bleed) not in (int, float) or not 0 <= min_bleed <= 100:
+        raise ValueError("min_bleed_mm must be from 0 to 100")
+    pages, flagged = [], []
+    reference = None
+    with fitz.open(inp) as doc:
+        _require_unlocked(doc)
+        if not doc.is_pdf or not len(doc):
+            raise ValueError("supply a PDF with at least one page")
+        pdf = mupdf.pdf_document_from_fz_document(doc.this)
+        for number, page in enumerate(doc, 1):
+            issues = []
+            obj = mupdf.pdf_load_object(pdf, page.xref)
+            size, margins = _print_boxes(page, obj, min_bleed, issues)
+            if size:
+                if reference is None:
+                    reference = size
+                elif any(abs(a - b) > 0.1 for a, b in zip(size, reference)):
+                    issues.append({"code": "page_size_mismatch", "expected_mm": [round(v, 3) for v in reference]})
+            fonts = _print_fonts(page, issues)
+            count = _print_images(page, min_dpi, issues)
+            pages.append({"page": number, "trim_size_mm": [round(v, 3) for v in size] if size else None,
+                          "bleed_mm": margins, "fonts": fonts, "image_count": count, "issues": issues})
+            if issues:
+                flagged.append(number)
+    out = os.path.join(out_dir, "preflight.json")
+    with open(out, "w", encoding="utf-8", newline="\n") as stream:
+        json.dump({"min_dpi": min_dpi, "min_bleed_mm": min_bleed, "pages_with_issues": flagged,
+                   "pages": pages}, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    return {"report": {"path": out, "format": "json",
+                       "props": {"pages": len(pages), "pages_with_issues": len(flagged)}}}
+
+
+def image_to_cross_stitch(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+    import cross_stitch
+    return cross_stitch.write(inp, s, out_dir)
+
+
 HANDLERS = {
+    "image.convert.cross-stitch": image_to_cross_stitch,
     "image.convert.pdf": images_to_pdf,
     "image.layers.to-psd": layers_to_psd,
     "document.pdf.redact": pdf_redact,
@@ -1969,8 +2184,10 @@ HANDLERS = {
     "document.pdf.mail-merge": pdf_mail_merge,
     "document.pdf.compress": pdf_compress,
     "document.pdf.compare": pdf_compare,
+    "document.pdf.preflight": pdf_preflight,
     "document.pdf.booklet": pdf_booklet,
     "document.pdf.impose": pdf_impose,
+    "document.pdf.mini-zine": pdf_mini_zine,
     "document.pdf.interleave": pdf_interleave,
     "document.pdf.bookmarks": pdf_bookmarks,
     "document.pdf.split-bookmarks": pdf_split_bookmarks,
@@ -2034,6 +2251,10 @@ def main():
                 fix = "use a PDF with files attached, each under its own plain file name"
             elif (req.get("params") or {}).get("capability", "").split("@")[0] == "image.convert.pdf":
                 fix = "open the named picture in an image viewer, save it again as JPEG or PNG and retry"
+            elif capability == "document.pdf.mini-zine":
+                fix = "use an unlocked PDF with 1 to 8 pages and no layers, and change the setting that the message names"
+            elif capability == "image.convert.cross-stitch":
+                fix = "use an ordinary picture such as a PNG or JPEG, and change the setting that the message names"
             resp = _error(rid, "provider.failed", f"{type(exc).__name__}: {exc}", fix)
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
