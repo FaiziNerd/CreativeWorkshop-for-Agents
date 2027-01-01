@@ -1326,6 +1326,19 @@ class SpriteTests(unittest.TestCase):
         self.assertEqual((found["firm"].get("fill"), found["firm"].get("style")), (None, "fill:none!important"))
         self.assertEqual(found["rule"].get("style"), "fill-rule:evenodd")
 
+    def test_text_colour_keeps_the_hole_in_a_mask(self):
+        def icon(style):
+            return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" style="{style}">'
+                    '<mask id="m"><rect width="9" height="9" fill="white"/><circle cx="4.5" cy="4.5" r="2"/></mask>'
+                    '<rect width="9" height="9" mask="url(#m)"/></svg>')
+
+        icons = self.sprite({"hole.svg": icon(""), "grey.svg": icon("fill:#888")}, colors="text")
+        for name, fill in (("hole", "black"), ("grey", "#888")):
+            symbol = icons[name]
+            self.assertEqual(symbol[0].get("fill"), fill)
+            self.assertEqual(symbol[0][0].get("fill"), "white")
+            self.assertEqual(symbol[1].get("mask"), f"url(#{name}--m)")
+
     def test_two_files_with_one_name_in_the_zip_are_reported(self):
         path = os.path.join(self.tmp.name, "twice.zip")
         with warnings.catch_warnings(), zipfile.ZipFile(path, "w") as archive:

@@ -141,6 +141,24 @@ def _own_names(root, ident):
 def _one_colour(root):
     """Let the page decide the colour. What is not painted, and the white of a mask, stays. Gradients and patterns become
     the one colour too, and no group keeps a colour of its own, or currentColor would mean that one and not the page's."""
+    # A mask inherits paint from its ancestors even if we skip all the shapes inside it.
+    # Keep the original fill at that boundary before the icon starts following the page.
+    pending = [(root, "black")]
+    while pending:
+        elem, inherited = pending.pop()
+        fill = elem.get("fill", "inherit")
+        if "style" in elem.attrib:
+            for name, value, _ in sorted(_style(elem), key=lambda rule: rule[2]):
+                if name == "fill":
+                    fill = value
+        if fill.strip().lower() in ("inherit", "unset"):
+            fill = inherited
+        if _tag(elem) == "mask":
+            if elem.get("fill", "inherit").strip().lower() in ("inherit", "unset"):
+                elem.set("fill", fill)
+        else:
+            pending.extend((child, fill) for child in elem)
+
     masks = {id(part) for elem in root.iter() if _tag(elem) in ("mask", "clipPath") for part in elem.iter()}
 
     def paint(value):
