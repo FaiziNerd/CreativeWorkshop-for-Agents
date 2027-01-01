@@ -82,8 +82,15 @@ def _shells(shape):
     for shell in shells:
         sign = -1 if (shell["volume"] < 0) != whole else 1
         depth = sum(shells[m]["sign"] for m in shell["outside"])
+        # Turning an inside-out part also turns its cavities. A separate part on the bed does not change that.
+        turn = bool(shell["outside"]) and shells[shell["outside"][0]]["turn"]
+        if turn:
+            sign *= -1
         if sign < 0 and depth < 1:
             sign, wrong = 1, wrong + 1
+            turn = not turn
+        shell["turn"] = turn
+        if turn:
             shape.faces[shell["faces"]] = shape.faces[shell["faces"]][:, ::-1]
         shell["sign"] = sign
         if sign < 0:

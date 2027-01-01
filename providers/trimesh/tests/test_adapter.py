@@ -705,6 +705,17 @@ class TrimeshTests(unittest.TestCase):
                 # The ceiling of a cavity hangs over, which is another matter.
                 self.assertEqual((report["volume_cm3"], report["ready"], set(problems) - {"overhang"}), (volume, ready, kinds))
 
+    def test_reversed_hollow_part_beside_an_upright_block(self):
+        outer = trimesh.creation.box((20, 20, 20))
+        outer.invert()
+        cavity = trimesh.creation.box((10, 10, 10))
+        block = trimesh.creation.box((10, 10, 10))
+        block.apply_translation((25, 0, -5))
+        report, problems = self.checked(trimesh.util.concatenate([outer, cavity, block]))
+        self.assertEqual((report["ready"], report["volume_cm3"], report["solid_weight_g"]), (False, 8, 9.92))
+        self.assertEqual(set(problems) - {"overhang"}, {"part-inside-out"})
+        self.assertIn("hollow", problems["part-inside-out"]["text"])
+
     def test_gaps_stop_the_print(self):
         box = trimesh.creation.box((40, 30, 20))
         box.update_faces(np.arange(len(box.faces)) > 1)
