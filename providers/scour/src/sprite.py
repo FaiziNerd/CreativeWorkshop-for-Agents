@@ -71,6 +71,13 @@ def _box(root, name):
                      "Run vector.svg.crop-to-content on it first")
 
 
+def _style(elem):
+    """The declarations of a style attribute as [name, value, important], with exact property names."""
+    return [[one.lower_name, tinycss2.serialize(one.value).strip(), one.important]
+            for one in tinycss2.parse_blocks_contents(elem.get("style", ""), skip_comments=True, skip_whitespace=True)
+            if one.type == "declaration"]
+
+
 def _inline(root):
     """Move the rules of style sheets onto the shapes. In one file, a class such as cls-1 of one icon would paint them all."""
     sheets = [elem for elem in root.iter() if _tag(elem) == "style"]
@@ -147,9 +154,9 @@ def _one_colour(root):
             if key in elem.attrib:
                 elem.set(key, paint(elem.get(key)))
         if "style" in elem.attrib:
-            parts = [part.split(":", 1) for part in elem.get("style").split(";") if ":" in part]
-            elem.set("style", ";".join(f"{k.strip()}:{paint(v) if k.strip() in ('fill', 'stroke') else v.strip()}"
-                                       for k, v in parts if k.strip() != "color"))
+            elem.set("style", ";".join(
+                f"{name}:{paint(value) if name in ('fill', 'stroke') else value}{'!important' if important else ''}"
+                for name, value, important in _style(elem) if name != "color"))
 
 
 def _clean(root, name):
@@ -187,7 +194,7 @@ def write(path, s, out_dir):
         # What the drawing sets for all of its shapes moves along, such as fill="none" on an outline icon.
         kept = {key: value for key, value in root.attrib.items() if key not in (
             "id", "viewBox", "width", "height", "x", "y", "version", "baseProfile") and not key.startswith("{")}
-        if mono and "fill" not in kept and "fill" not in kept.get("style", ""):
+        if mono and "fill" not in kept and all(name != "fill" for name, _, _ in _style(root)):
             kept["fill"] = "currentColor"
         symbol.attrib.update(kept)
         symbol.extend(list(root))
