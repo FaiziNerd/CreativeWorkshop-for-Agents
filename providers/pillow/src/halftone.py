@@ -33,13 +33,15 @@ def _radii():
 RADII = _radii()
 
 
-def _screen(tone, cell, angle, shape, fine):
+def _screen(tone, alpha, cell, angle, shape, fine):
     """A mask of one ink: 255 where it prints. The tone picture is 255 where the ink should be full."""
     width, height = tone.size
     turn = math.radians(angle)
     cos, sin = math.cos(turn), math.sin(turn)
     # The average tone of each cell: read from a picture as small as the cells are large.
-    small = tone.resize((max(1, round(width / cell * 2)), max(1, round(height / cell * 2))), Image.Resampling.BOX)
+    # With transparency every pixel counts by its opacity, so a colour hidden in an empty part never prints.
+    picture = tone if alpha is None else Image.merge("LA", (tone, alpha))
+    small = picture.resize((max(1, round(width / cell * 2)), max(1, round(height / cell * 2))), Image.Resampling.BOX).getchannel(0)
     pixels, across, down = small.load(), small.width, small.height
     mask = Image.new("L", (width * fine, height * fine), 0)
     draw = ImageDraw.Draw(mask)
@@ -80,9 +82,8 @@ def _screen(tone, cell, angle, shape, fine):
 def halftone(image, s, parse_color):
     style, shape, angle = str(s.get("style", "ink")), str(s.get("shape", "dot")), float(s.get("angle", 45))
     alpha = image.convert("RGBA").getchannel("A") if image.has_transparency_data else None
-    rgb = image.convert("RGB")
-    if alpha is not None:           # behind transparent parts there is paper, and paper gets no dots
-        rgb = Image.composite(rgb, Image.new("RGB", rgb.size, "white"), alpha)
+    # The dots follow the colour of the picture alone. Its opacity is put back once, at the end.
+    rgb = image.convert("RGBA").convert("RGB")
     cell = float(s.get("size", 0)) or max(3.0, max(rgb.size) / 120)
     if cell < SMALLEST:
         raise ValueError(f"size {cell:g} is too small for dots. Use {SMALLEST} pixels or more, or 0 to choose one that fits")
@@ -103,7 +104,7 @@ def halftone(image, s, parse_color):
         tones, inks = [ImageChops.invert(rgb.convert("L"))], [(parse_color(s.get("ink", "#000000"))[:3], angle)]
     if s.get("invert", False):
         tones = [ImageChops.invert(tone) for tone in tones]
-    masks = [_screen(tone, cell, turn, shape, fine) for tone, (_, turn) in zip(tones, inks)]
+    masks = [_screen(tone, alpha, cell, turn, shape, fine) for tone, (_, turn) in zip(tones, inks)]
     bare = paper[3] < 255               # no paper: only the ink stays, for shirts and stickers
     # Inks let the paper shine through, so without one they are printed on white, which is taken out again below.
     result = Image.new("RGB", rgb.size, "white" if bare else paper[:3])
