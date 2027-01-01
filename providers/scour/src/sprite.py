@@ -153,6 +153,11 @@ def _one_colour(root):
                     fill = value
         if fill.strip().lower() in ("inherit", "unset"):
             fill = inherited
+            if _tag(elem) == "mask" and "style" in elem.attrib:
+                # An inline fill overrides the presentation attribute, including when it says to inherit.
+                elem.set("style", ";".join(
+                    f"{name}:{fill if name == 'fill' else value}{'!important' if important else ''}"
+                    for name, value, important in _style(elem)))
         if _tag(elem) == "mask":
             if elem.get("fill", "inherit").strip().lower() in ("inherit", "unset"):
                 elem.set("fill", fill)

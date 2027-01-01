@@ -1332,7 +1332,9 @@ class SpriteTests(unittest.TestCase):
                     '<mask id="m"><rect width="9" height="9" fill="white"/><circle cx="4.5" cy="4.5" r="2"/></mask>'
                     '<rect width="9" height="9" mask="url(#m)"/></svg>')
 
-        icons = self.sprite({"hole.svg": icon(""), "grey.svg": icon("fill:#888")}, colors="text")
+        styled = icon("fill:#888").replace("<mask ", '<mask style="opacity:1;fill:inherit!important" ')
+        icons = self.sprite({"hole.svg": icon(""), "grey.svg": icon("fill:#888"), "css.svg": styled}, colors="text")
+        self.assertEqual(icons["css"][0].get("style"), "opacity:1;fill:#888!important")
         for name, fill in (("hole", "black"), ("grey", "#888")):
             symbol = icons[name]
             self.assertEqual(symbol[0].get("fill"), fill)
