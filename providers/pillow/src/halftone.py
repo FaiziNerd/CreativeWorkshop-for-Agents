@@ -1,7 +1,7 @@
 """Draw a picture with printing dots, as in comics, newspapers and screen prints."""
 import math
 
-from PIL import Image, ImageChops, ImageDraw, ImageMath
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageMath
 
 # The classic angles. Screens that lie at the same angle would make a coarse pattern of their own.
 INKS = (((0, 174, 239), 15), ((236, 0, 140), 75), ((255, 242, 0), 0), ((0, 0, 0), 45))
@@ -41,7 +41,15 @@ def _screen(tone, alpha, cell, angle, shape, fine):
     # The average tone of each cell: read from a picture as small as the cells are large.
     # With transparency every pixel counts by its opacity, so a colour hidden in an empty part never prints.
     picture = tone if alpha is None else Image.merge("LA", (tone, alpha))
-    small = picture.resize((max(1, round(width / cell * 2)), max(1, round(height / cell * 2))), Image.Resampling.BOX).getchannel(0)
+    small = picture.resize((max(1, round(width / cell * 2)), max(1, round(height / cell * 2))), Image.Resampling.BOX)
+    if alpha is not None:
+        # A dot centred just outside a cutout can still reach its edge. Borrow only visible ink
+        # from the surrounding cell, weighted by opacity. The final alpha clips the print.
+        empty = small.getchannel("A").point([255] + [0] * 255)
+        if empty.getbbox():
+            nearby = small.convert("La").filter(ImageFilter.BoxBlur(2)).convert("LA")
+            small.paste(nearby, mask=empty)
+    small = small.getchannel(0)
     pixels, across, down = small.load(), small.width, small.height
     mask = Image.new("L", (width * fine, height * fine), 0)
     draw = ImageDraw.Draw(mask)

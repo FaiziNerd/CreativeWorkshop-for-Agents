@@ -2500,6 +2500,10 @@ class Adapter(unittest.TestCase):
         self.assertEqual(shirt.getchannel("A").getextrema(), (0, 255))
         cutout = Image.new("RGBA", (120, 60), (0, 0, 0, 255))
         cutout.paste((0, 0, 0, 0), (60, 0, 120, 60))
+        for paper in ("transparent", "#ffffff"):
+            edge = self.halftone(cutout, size=6, paper=paper)
+            self.assertEqual(edge.getpixel((59, 30)), (0, 0, 0, 255))
+            self.assertEqual(edge.getpixel((60, 30))[3], 0)
         kept = self.halftone(cutout, size=6)
         self.assertEqual((kept.getpixel((90, 30))[3], kept.getpixel((20, 30))), (0, (0, 0, 0, 255)))
         self.assertIn("larger than the picture", self.halftone(Image.new("L", (40, 30)), size=90))
